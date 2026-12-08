@@ -116,6 +116,7 @@ td small{display:block;color:var(--mute);font-size:13px}
         <button type="button" data-p="h48">48 heures</button>
       </div></div>
     <label>Ratio neige : eau<select id="ratio"><option value="7">7:1 (neige mouillée)</option><option value="10" selected>10:1 (standard)</option><option value="13">13:1 (neige froide)</option><option value="15">15:1 (poudreuse)</option></select></label>
+    <label>Prudence<select id="mode"><option value="prudent" selected>Prudent : ne rien manquer</option><option value="equilibre">Équilibré : moins de sorties</option></select></label>
     <button type="button" id="reload">Actualiser</button>
   </div>
   <div id="status"></div>
@@ -142,7 +143,7 @@ td small{display:block;color:var(--mute);font-size:13px}
   <h2>Ce que dit chaque source</h2>
   <div class="scroll"><table class="stack"><thead><tr><th>Source</th><th style="text-align:right">Total</th><th>Début</th><th>Seuil atteint</th><th>Fin</th><th>Glace</th></tr></thead><tbody id="rows"></tbody></table></div>
   <p class="note" id="missing"></p>
-  <p class="note">Sources gratuites : les modèles officiels redistribués par <a href="https://open-meteo.com/">Open-Meteo</a> (Environnement Canada GEM HRDPS, RDPS, GDPS ; NOAA GFS, HRRR, NBM, NAM ; ECMWF IFS et AIFS ; GraphCast de Google ; DWD, Météo-France, UKMO, JMA, KMA, etc.), quatre prévisions d'ensemble (moyenne de 20 à 50 scénarios chacune), <a href="https://www.yr.no/">MET Norway</a> et la prévision officielle rédigée par <a href="https://meteo.gc.ca/">Environnement Canada</a> (cumul tiré du texte, réparti sur la période). La décision utilise la <b>médiane</b> (moins sensible à une source extrême qu'une moyenne) et la part des sources qui dépassent le seuil. Les modèles calculent la neige à environ 7:1 ; le ratio choisi corrige les totaux (en grand froid la neige est plus légère, donc plus épaisse). Risque de glace (sel) : pluie ou bruine verglaçante, pluie qui tombe sous 0 °C, ou chaussée mouillée (pluie, ou fonte quand il a fait +1 °C ou plus) dans les 12 heures avant que la température descende à -1 °C ou moins. C'est la température de l'air à 2 m : par nuit claire, l'asphalte peut geler plus tôt. Toujours vérifier les <a href="https://meteo.gc.ca/">avertissements officiels d'Environnement Canada</a>. La page se met à jour toute seule toutes les 30 minutes tant qu'elle est ouverte.</p>
+  <p class="note">Sources gratuites : les modèles officiels redistribués par <a href="https://open-meteo.com/">Open-Meteo</a> (Environnement Canada GEM HRDPS, RDPS, GDPS ; NOAA GFS, HRRR, NBM, NAM ; ECMWF IFS et AIFS ; GraphCast de Google ; DWD, Météo-France, UKMO, JMA, KMA, etc.), quatre prévisions d'ensemble (moyenne de 20 à 50 scénarios chacune), <a href="https://www.yr.no/">MET Norway</a> et la prévision officielle rédigée par <a href="https://meteo.gc.ca/">Environnement Canada</a> (cumul tiré du texte, réparti sur la période). La décision regarde la part des sources qui dépassent le seuil et les chances calculées sur tous les scénarios d’ensemble. En mode <b>prudent</b> (par défaut), « Réveillez l’équipe » s’affiche dès que 35 % des sources ou 30 % des scénarios atteignent le seuil, et « À surveiller » dès 15 % ou 10 % : mieux vaut une sortie de trop qu’un client mécontent. En mode équilibré, il faut la majorité. Les modèles calculent la neige à environ 7:1 ; le ratio choisi corrige les totaux (en grand froid la neige est plus légère, donc plus épaisse). Risque de glace (sel) : pluie ou bruine verglaçante, pluie qui tombe sous 0 °C, ou chaussée mouillée (pluie, ou fonte quand il a fait +1 °C ou plus) dans les 12 heures avant que la température descende à -1 °C ou moins. C'est la température de l'air à 2 m : par nuit claire, l'asphalte peut geler plus tôt. Toujours vérifier les <a href="https://meteo.gc.ca/">avertissements officiels d'Environnement Canada</a>. La page se met à jour toute seule toutes les 30 minutes tant qu'elle est ouverte.</p>
 </div></section>
 
 <script>
@@ -174,7 +175,7 @@ const fmt=m=>{const d=new Date(m);return DAYS[d.getUTCDay()]+' '+d.getUTCHours()
 const cm=v=>(v<10?v.toFixed(1):Math.round(v)).toString().replace('.',',')+' cm';
 const med=a=>{const s=[...a].sort((x,y)=>x-y),n=s.length;return n?(n%2?s[(n-1)/2]:(s[n/2-1]+s[n/2])/2):0};
 
-let st={sectors:[{name:'Shawinigan-Sud',lat:46.5167,lon:-72.75},{name:'Notre-Dame-du-Mont-Carmel',lat:46.4833,lon:-72.65}],sel:0,thr:3,ratio:10,p:'night'};
+let st={sectors:[{name:'Shawinigan-Sud',lat:46.5167,lon:-72.75},{name:'Notre-Dame-du-Mont-Carmel',lat:46.4833,lon:-72.65}],sel:0,thr:3,ratio:10,p:'night',mode:'prudent'};
 try{const o=JSON.parse(localStorage.getItem('neige.v1')||'{}');['ratio','p'].forEach(k=>{if(o[k]!=null)st[k]=o[k]})}catch(e){}
 try{Object.assign(st,JSON.parse(localStorage.getItem('neige.v2')||'{}'))}catch(e){}
 if(!Array.isArray(st.sectors)||!st.sectors.length)st.sectors=[{name:'Shawinigan-Sud',lat:46.5167,lon:-72.75}];if(!(st.sel<st.sectors.length))st.sel=0;
@@ -237,7 +238,8 @@ async function getEns(e,loc){
   const j=await r.json(),h=j.hourly||{},time=h.time||[];
   const mean=v=>{const ks=Object.keys(h).filter(k=>k===v||k.startsWith(v+'_'));return time.map((_,i)=>{const xs=ks.map(k=>h[k][i]).filter(x=>x!=null);return xs.length?xs.reduce((a,b)=>a+b,0)/xs.length:null})};
   const n=Object.keys(h).filter(k=>k.startsWith('snowfall')).length;
-  return {id:'ens_'+e[0],label:e[1],org:e[2].replace(/~\d+/,String(n||'~')),time,snow:mean('snowfall'),pr:mean('precipitation'),t:mean('temperature_2m'),rain:mean('rain'),sh:time.map(()=>0),wc:time.map(()=>null),off:j.utc_offset_seconds||0};
+  const members=Object.keys(h).filter(k=>k.startsWith('snowfall')).map(k=>h[k]);
+  return {id:'ens_'+e[0],label:e[1],org:e[2].replace(/~\d+/,String(n||'~')),time,snow:mean('snowfall'),pr:mean('precipitation'),t:mean('temperature_2m'),rain:mean('rain'),sh:time.map(()=>0),wc:time.map(()=>null),members,off:j.utc_offset_seconds||0};
 }
 const NSRC=()=>MODELS.length+2+ENS.length;
 async function load(){
@@ -290,53 +292,56 @@ function iceFor(m,ix,hours){
 }
 function compute(ws,we){
   const hours=[];for(let t=ws;t<we;t+=H)hours.push(t);
-  const ok=[],partial=[];
+  const ok=[],partial=[],mem=[];
   for(const m of data){
     const ix=new Map(m.time.map((t,i)=>[ms(t),i]));
     const v=hours.map(t=>ix.has(t)?snowAt(m,ix.get(t)):null);
     if(v.filter(x=>x!=null).length<hours.length*0.9){partial.push(m.label);continue}
     let c=0,cross=null,start=null,end=null;const cum=v.map((x,j)=>{x=x||0;c+=x;if(x>=0.1){if(start==null)start=hours[j];end=hours[j]+H}if(cross==null&&c>=st.thr)cross=hours[j]+H;return c});
     ok.push({...m,cum,total:c,cross,start,end,ice:iceFor(m,ix,hours),ix});
+    if(m.members)for(const a of m.members)mem.push(hours.reduce((z,t)=>z+(ix.has(t)?(a[ix.get(t)]||0):0),0)*st.ratio/7);
   }
-  return {hours,ok,partial};
+  return {hours,ok,partial,mem};
 }
 
 function use(i){const x=sets[i]||{data:[],fails:[],off:0};data=x.data;fails=x.fails;off=x.off}
-function judge(ok){
+// Prudent : on préfère sortir pour rien que manquer 3 cm. Équilibré : la majorité doit être d'accord.
+function regles(p,P,M,thr,pi,mode){
+  let snow,ice;
+  if(mode==='equilibre'){snow=(p>=0.6&&M>=thr)?'go':(p>=0.3||M>=thr*0.6)?'watch':'sleep';ice=pi>=0.5?'go':pi>=0.25?'watch':'sleep'}
+  else{snow=(p>=0.35||(P!=null&&P>=0.3))?'go':(p>=0.15||(P!=null&&P>=0.1)||M>=thr*0.5)?'watch':'sleep';ice=pi>=0.35?'go':pi>=0.15?'watch':'sleep'}
+  return [snow,ice];
+}
+function judge(ok,mem){
   const n=ok.length;if(!n)return null;
-  const tot=ok.map(m=>m.total),M=med(tot),p=tot.filter(x=>x>=st.thr).length/n;
-  const snowCls=(p>=0.6&&M>=st.thr)?'go':(p>=0.3||M>=st.thr*0.6)?'watch':'sleep';
-  const iv=ok.filter(m=>m.ice),pi=iv.length?iv.filter(m=>m.ice.t!=null).length/iv.length:0;
-  const iceCls=pi>=0.5?'go':pi>=0.25?'watch':'sleep';
-  const rank={sleep:0,watch:1,go:2};return {M,p,pi,snowCls,iceCls,cls:rank[iceCls]>rank[snowCls]?iceCls:snowCls};
+  const tot=ok.map(m=>m.total),M=med(tot),k=tot.filter(x=>x>=st.thr).length,p=k/n,P=mem&&mem.length?mem.filter(x=>x>=st.thr).length/mem.length:null;
+  const iv=ok.filter(m=>m.ice),ki=iv.filter(m=>m.ice.t!=null),pi=iv.length?ki.length/iv.length:0;
+  const [snowCls,iceCls]=regles(p,P,M,st.thr,pi,st.mode);
+  const rank={sleep:0,watch:1,go:2};return {M,k,n,p,P,nm:mem?mem.length:0,pi,iv,ki,snowCls,iceCls,cls:rank[iceCls]>rank[snowCls]?iceCls:snowCls};
 }
 const WORD={go:'Réveillez l’équipe',watch:'À surveiller',sleep:'Dormez tranquilles',none:'Pas de données'};
 function strip(){
-  $('sectors').innerHTML=st.sectors.map((loc,i)=>{use(i);const [ws,we]=windowFor(st.p);const j=data.length?judge(compute(ws,we).ok):null;
+  $('sectors').innerHTML=st.sectors.map((loc,i)=>{use(i);const [ws,we]=windowFor(st.p);const cc=data.length?compute(ws,we):null,j=cc?judge(cc.ok,cc.mem):null;
     const c=j?j.cls:'none',det=j?'Neige '+cm(j.M)+' (médiane), glace '+Math.round(j.pi*100)+' % des sources':'Aucune source n’a répondu';
     return '<div class="sec'+(i===st.sel?' cur':'')+'" data-i="'+i+'" role="button" tabindex="0"><b>'+esc(loc.name)+'</b><span class="chip '+c+'">'+WORD[c]+'</span><small>'+esc(det)+'</small>'+(st.sectors.length>1?'<button type="button" class="del" data-del="'+i+'" aria-label="Retirer ce secteur">×</button>':'')+'</div>'}).join('');
   use(st.sel);
 }
 function render(){
   strip();
-  const [ws,we,wl]=windowFor(st.p);const {hours,ok,partial}=compute(ws,we);
+  const [ws,we,wl]=windowFor(st.p);const {hours,ok,partial,mem}=compute(ws,we);
   document.querySelectorAll('#seg button').forEach(b=>b.classList.toggle('on',b.dataset.p===st.p));
   $('pname').textContent=st.sectors[st.sel].name;
   $('updated').textContent='mis à jour à '+new Date(fetched).toLocaleTimeString('fr-CA',{hour:'2-digit',minute:'2-digit'});
   $('ctitle').textContent='Accumulation prévue, '+wl;
   const vb=$('vb'),n=ok.length;
   if(!n){vb.className='band verdict none';$('vword').textContent='Pas assez de données';$('vsub').textContent='Aucune source ne couvre toute cette période.';$('figs').innerHTML='';$('rows').innerHTML='';$('vact').textContent='';$('vice').textContent='';drawChart(hours,[]);drawTemp(hours,[]);return}
-  const tot=ok.map(m=>m.total),M=med(tot),k=tot.filter(x=>x>=st.thr).length,p=k/n;
-  const lo=Math.min(...tot),hi=Math.max(...tot);
-  const snowCls=(p>=0.6&&M>=st.thr)?'go':(p>=0.3||M>=st.thr*0.6)?'watch':'sleep';
-  const iv=ok.filter(m=>m.ice),ki=iv.filter(m=>m.ice.t!=null),pi=iv.length?ki.length/iv.length:0;
-  const iceCls=pi>=0.5?'go':pi>=0.25?'watch':'sleep';
-  const rank={sleep:0,watch:1,go:2},cls=rank[iceCls]>rank[snowCls]?iceCls:snowCls;
+  const tot=ok.map(m=>m.total),lo=Math.min(...tot),hi=Math.max(...tot);
+  const {M,k,p,P,nm,pi,iv,ki,snowCls,iceCls,cls}=judge(ok,mem);
   const agree=(p>=0.8||p<=0.2)?'Accord fort':(p>=0.65||p<=0.35)?'Accord moyen':'Sources partagées';
   vb.className='band verdict '+cls;
   $('vword').textContent={go:'Réveillez l’équipe',watch:'À surveiller',sleep:'Dormez tranquilles'}[cls];
   const cr=ok.map(m=>m.cross).filter(x=>x!=null);
-  let sub=agree+' : '+k+' source'+(k>1?'s':'')+' sur '+n+' prévoi'+(k>1?'ent':'t')+' '+st.thr.toString().replace('.',',')+' cm ou plus pour '+wl+'.';
+  let sub=agree+' : '+k+' source'+(k>1?'s':'')+' sur '+n+' prévoi'+(k>1?'ent':'t')+' '+st.thr.toString().replace('.',',')+' cm ou plus pour '+wl+'.'+(P!=null?' Les '+nm+' scénarios d’ensemble donnent '+Math.round(P*100)+' % de chances.':'');
   if(cr.length){const c=med(cr);sub+=' Le seuil serait atteint vers '+fmt(Math.round(c/H)*H)+(cr.length>1?' (entre '+fmt(Math.min(...cr))+' et '+fmt(Math.max(...cr))+' selon les sources).':'.')}
   $('vsub').textContent='Neige : '+sub;
   const acts=[];if(snowCls!=='sleep')acts.push(snowCls==='go'?'déneiger':'neige possible');if(iceCls!=='sleep')acts.push(iceCls==='go'?'saler':'glace possible');
@@ -347,7 +352,7 @@ function render(){
     isub='Glace : '+ki.length+' source'+(ki.length>1?'s':'')+' sur '+iv.length+' prévoi'+(ki.length>1?'ent':'t')+' un risque, surtout '+ty+', à partir de '+fmt(Math.round(med(ki.map(m=>m.ice.t))/H)*H)+' environ.'}
   $('vice').textContent=isub;
   const sts=ok.map(m=>m.start).filter(x=>x!=null),ens=ok.map(m=>m.end).filter(x=>x!=null);
-  $('figs').innerHTML=[[cm(M),'médiane des sources'],[cm(lo).replace(' cm','')+'–'+cm(hi),'écart entre sources'],[Math.round(p*100)+' %','des sources ≥ seuil'],[Math.round(pi*100)+' %','des sources : glace'],[sts.length>=n/2?fmt(Math.round(med(sts)/H)*H):'—','début de la neige'],[ens.length>=n/2?fmt(Math.round(med(ens)/H)*H):'—','fin de la neige']]
+  $('figs').innerHTML=[[cm(M),'médiane des sources'],[cm(lo).replace(' cm','')+'–'+cm(hi),'écart entre sources'],[Math.round(p*100)+' %','des sources ≥ seuil'],[P!=null?Math.round(P*100)+' %':'—','chances (scénarios)'],[Math.round(pi*100)+' %','des sources : glace'],[sts.length>=n/2?fmt(Math.round(med(sts)/H)*H):'—','début de la neige'],[ens.length>=n/2?fmt(Math.round(med(ens)/H)*H):'—','fin de la neige']]
     .map(f=>'<div><span class="big">'+esc(f[0])+'</span><small>'+esc(f[1])+'</small></div>').join('');
   const top=Math.max(hi,st.thr,0.1);
   $('rows').innerHTML=[...ok].sort((a,b)=>b.total-a.total).map(m=>'<tr><td><b>'+esc(m.label)+'</b><small>'+esc(m.org)+'</small></td><td class="n" data-l="Total">'+cm(m.total)+'<div class="bar'+(m.total>=st.thr?' hit':'')+'" style="width:'+Math.max(2,m.total/top*100)+'%"></div></td><td data-l="Début">'+(m.start?fmt(m.start):'—')+'</td><td data-l="Seuil atteint">'+(m.cross?fmt(m.cross):'non')+'</td><td data-l="Fin">'+(m.end?fmt(m.end):'—')+'</td><td data-l="Glace">'+(!m.ice?'—':m.ice.t?esc(m.ice.type)+', '+fmt(m.ice.t):'non')+'</td></tr>').join('');
@@ -401,7 +406,8 @@ function drawTemp(hours,ok){lastT=[hours,ok];const W=tsvg.clientWidth,Ht=tsvg.cl
 }
 const ro2=new ResizeObserver(()=>drawTemp(...lastT));ro2.observe(tsvg);
 
-$('thr').value=st.thr;$('ratio').value=st.ratio;
+$('thr').value=st.thr;$('ratio').value=st.ratio;$('mode').value=st.mode;
+$('mode').addEventListener('change',e=>{st.mode=e.target.value;save();sets.length&&render()});
 $('thr').addEventListener('input',e=>{const v=parseFloat(e.target.value);if(v>0){st.thr=v;save();sets.length&&render()}});
 $('ratio').addEventListener('change',e=>{st.ratio=+e.target.value;save();sets.length&&render()});
 $('seg').addEventListener('click',e=>{const b=e.target.closest('button');if(b){st.p=b.dataset.p;save();sets.length&&render()}});

@@ -69,9 +69,16 @@ function iceFor(m, ix, hours) {
   return { t: first, type };
 }
 
+// Prudent : on préfère sortir pour rien que manquer 3 cm. Équilibré : la majorité doit être d'accord.
+function regles(p,P,M,thr,pi,mode){
+  let snow,ice;
+  if(mode==='equilibre'){snow=(p>=0.6&&M>=thr)?'go':(p>=0.3||M>=thr*0.6)?'watch':'sleep';ice=pi>=0.5?'go':pi>=0.25?'watch':'sleep'}
+  else{snow=(p>=0.35||(P!=null&&P>=0.3))?'go':(p>=0.15||(P!=null&&P>=0.1)||M>=thr*0.5)?'watch':'sleep';ice=pi>=0.35?'go':pi>=0.15?'watch':'sleep'}
+  return [snow,ice];
+}
 export function analyse(data, ws, we, thr) {
   const hours = []; for (let t = ws; t < we; t += H) hours.push(t);
-  const ok = [];
+  const ok = [], mem = [];
   for (const m of data) {
     const ix = new Map(m.time.map((t, i) => [ms(t), i]));
     const v = hours.map(t => ix.has(t) ? snowAt(m, ix.get(t)) : null);
@@ -79,17 +86,18 @@ export function analyse(data, ws, we, thr) {
     let c = 0, cross = null, start = null;
     v.forEach((x, j) => { x = x || 0; c += x; if (x >= 0.1 && start == null) start = hours[j]; if (cross == null && c >= thr) cross = hours[j] + H; });
     ok.push({ label: m.label, total: c, cross, start, ice: iceFor(m, ix, hours) });
+    if (m.members) for (const a of m.members) mem.push(hours.reduce((z, t) => z + (ix.has(t) ? (a[ix.get(t)] || 0) : 0), 0) * cfg.ratio_neige_eau / 7);
   }
   const n = ok.length; if (!n) return null;
   const tot = ok.map(m => m.total), M = med(tot), k = tot.filter(x => x >= thr).length, p = k / n;
-  const snowCls = (p >= 0.6 && M >= thr) ? 'go' : (p >= 0.3 || M >= thr * 0.6) ? 'watch' : 'sleep';
   const iv = ok.filter(m => m.ice), ki = iv.filter(m => m.ice.t != null), pi = iv.length ? ki.length / iv.length : 0;
-  const iceCls = pi >= 0.5 ? 'go' : pi >= 0.25 ? 'watch' : 'sleep';
+  const P = mem.length ? mem.filter(x => x >= thr).length / mem.length : null;
+  const [snowCls, iceCls] = regles(p, P, M, thr, pi, cfg.prudence);
   const rank = { sleep: 0, watch: 1, go: 2 };
   const cr = ok.map(m => m.cross).filter(x => x != null);
   const types = {}; ki.forEach(m => types[m.ice.type] = (types[m.ice.type] || 0) + 1);
   return {
-    n, k, M, lo: Math.min(...tot), hi: Math.max(...tot), p, snowCls, iceCls, ki: ki.length, ni: iv.length, pi,
+    n, k, M, P, nm: mem.length, lo: Math.min(...tot), hi: Math.max(...tot), p, snowCls, iceCls, ki: ki.length, ni: iv.length, pi,
     cls: rank[iceCls] > rank[snowCls] ? iceCls : snowCls,
     cross: cr.length ? Math.round(med(cr) / H) * H : null,
     iceT: ki.length ? Math.round(med(ki.map(m => m.ice.t)) / H) * H : null,
@@ -111,6 +119,7 @@ function texte(nom, r) {
   const act = []; if (r.snowCls !== 'sleep') act.push(r.snowCls === 'go' ? 'déneiger' : 'neige possible'); if (r.iceCls !== 'sleep') act.push(r.iceCls === 'go' ? 'saler' : 'glace possible');
   let s = `${nom} : ${WORD[r.cls].toUpperCase()}${act.length ? ' (' + act.join(' et ') + ')' : ''}\n`;
   s += `Neige ${cm(r.M)} (sources entre ${cm(r.lo).replace(' cm', '')} et ${cm(r.hi)}), ${r.k}/${r.n} sources ≥ ${cfg.seuil_cm} cm`;
+  if (r.P != null) s += `, ${Math.round(r.P * 100)} % de chances (${r.nm} scénarios)`;
   if (r.cross) s += `, seuil vers ${fmt(r.cross)}`;
   s += '.\n';
   s += r.ki ? `Glace : ${r.ki}/${r.ni} sources, surtout ${r.iceType}, vers ${fmt(r.iceT)}.` : `Glace : aucun risque prévu (${r.ni} sources).`;
@@ -181,7 +190,8 @@ async function getEns(e,loc){
   const j=await r.json(),h=j.hourly||{},time=h.time||[];
   const mean=v=>{const ks=Object.keys(h).filter(k=>k===v||k.startsWith(v+'_'));return time.map((_,i)=>{const xs=ks.map(k=>h[k][i]).filter(x=>x!=null);return xs.length?xs.reduce((a,b)=>a+b,0)/xs.length:null})};
   const n=Object.keys(h).filter(k=>k.startsWith('snowfall')).length;
-  return {id:'ens_'+e[0],label:e[1],org:e[2].replace(/~\d+/,String(n||'~')),time,snow:mean('snowfall'),pr:mean('precipitation'),t:mean('temperature_2m'),rain:mean('rain'),sh:time.map(()=>0),wc:time.map(()=>null),off:j.utc_offset_seconds||0};
+  const members=Object.keys(h).filter(k=>k.startsWith('snowfall')).map(k=>h[k]);
+  return {id:'ens_'+e[0],label:e[1],org:e[2].replace(/~\d+/,String(n||'~')),time,snow:mean('snowfall'),pr:mean('precipitation'),t:mean('temperature_2m'),rain:mean('rain'),sh:time.map(()=>0),wc:time.map(()=>null),members,off:j.utc_offset_seconds||0};
 }
 
 const UA = { 'User-Agent': 'meteo-neige/1.0 github.com/GaillardsIA/meteo-neige' };
