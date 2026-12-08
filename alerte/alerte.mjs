@@ -37,14 +37,14 @@ function localHour() {
 }
 
 export async function getModel(m, loc, fetchFn = fetch) {
-  const u = `https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}&hourly=snowfall,precipitation,rain,showers,temperature_2m,weather_code&models=${m[0]}&timezone=auto&forecast_days=3&past_days=1`;
+  const u = `https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}&hourly=snowfall,precipitation,rain,showers,temperature_2m,weather_code,snow_depth&models=${m[0]}&timezone=auto&forecast_days=3&past_days=2`;
   for (let a = 0; a < 3; a++) {
     try {
       const r = await fetchFn(u);
       if (!r.ok) { if (r.status === 400) throw new Error('400'); await new Promise(z => setTimeout(z, 3000 * (a + 1))); continue; }
       const j = await r.json(), h = j.hourly || {};
       const k = n => h[Object.keys(h).find(x => x === n || x.startsWith(n + '_'))] || [];
-      return { id: m[0], label: m[1], time: h.time || [], snow: k('snowfall'), pr: k('precipitation'), t: k('temperature_2m'), rain: k('rain'), sh: k('showers'), wc: k('weather_code'), off: j.utc_offset_seconds || 0 };
+      return { id: m[0], label: m[1], time: h.time || [], snow: k('snowfall'), pr: k('precipitation'), t: k('temperature_2m'), rain: k('rain'), sh: k('showers'), wc: k('weather_code'), sd: k('snow_depth'), off: j.utc_offset_seconds || 0 };
     } catch (e) { if (e.message === '400') throw e; await new Promise(r => setTimeout(r, 2000)); }
   }
   throw new Error('pas de réponse');
@@ -59,6 +59,13 @@ function liq(m, i) {
   const r = m.rain[i]; if (r != null) return r + (m.sh[i] || 0);
   const p = m.pr[i], t = m.t[i]; return p != null && t != null ? (t > 0.5 ? p : 0) : null;
 }
+// Fonte possible seulement s'il y a de la neige au sol : hauteur de neige du modèle, sinon ≥ 1 cm tombé dans les 48 h.
+function neigeAuSol(m, ix, t) {
+  const i = ix.get(t - 12 * H);
+  if (m.sd && i != null && m.sd[i] != null) return m.sd[i] >= 0.02;
+  let c = 0; for (let b = 1; b <= 48; b++) { const k = ix.get(t - b * H); if (k != null && m.snow[k] != null) c += m.snow[k]; }
+  return c >= 1;
+}
 function iceFor(m, ix, hours) {
   const T = t => { const i = ix.get(t); return i == null ? null : m.t[i]; };
   if (hours.filter(t => T(t) != null).length < hours.length * 0.9) return null;
@@ -68,8 +75,9 @@ function iceFor(m, ix, hours) {
     const lq = liq(m, i) || 0, w = m.wc[i];
     if (FRZ.includes(w) || (lq >= 0.1 && tc <= 0)) { first = t; type = 'verglas'; break; }
     if (tc <= -1) {
-      let rain = false, melt = false;
-      for (let b = 1; b <= 12; b++) { const k = ix.get(t - b * H); if (k == null) continue; const tb = m.t[k]; if (tb == null) continue; if ((liq(m, k) || 0) >= 0.2 && tb > 0) rain = true; if (tb >= 1) melt = true; }
+      let rain = false, doux = 0;
+      for (let b = 1; b <= 12; b++) { const k = ix.get(t - b * H); if (k == null) continue; const tb = m.t[k]; if (tb == null) continue; if ((liq(m, k) || 0) >= 0.2 && tb > 0) rain = true; if (tb >= 1) doux++; }
+      const melt = doux >= 3 && neigeAuSol(m, ix, t);
       if (rain || melt) { first = t; type = rain ? 'pluie puis gel' : 'fonte puis gel'; break; }
     }
   }
@@ -105,6 +113,7 @@ export function analyse(data, ws, we, thr) {
   const cr = ok.map(m => m.cross).filter(x => x != null);
   const types = {}; ki.forEach(m => types[m.ice.type] = (types[m.ice.type] || 0) + 1);
   return {
+    detail: ok.map(m => `${m.label}: ${m.total.toFixed(1)} cm, glace ${m.ice ? (m.ice.type ? m.ice.type + ' ' + fmt(m.ice.t) : 'non') : '?'}`),
     n, k, M, P, nm: mem.length, sources: Object.fromEntries(ok.map(m => [m.label, Math.round(m.total * 10) / 10])), lo: Math.min(...tot), hi: Math.max(...tot), p, snowCls, iceCls, ki: ki.length, ni: iv.length, pi,
     cls: rank[iceCls] > rank[snowCls] ? iceCls : snowCls,
     cross: cr.length ? Math.round(med(cr) / H) * H : null,
@@ -193,7 +202,7 @@ async function getEC(loc,off){
 }
 const ENS=[['gem_global','Ensemble Canada (GEPS)','Environnement Canada, ~21 scénarios'],['gfs025','Ensemble É.-U. (GEFS)','NOAA, ~31 scénarios'],['ecmwf_ifs025','Ensemble Europe (ECMWF ENS)','Centre européen, ~51 scénarios'],['icon_seamless','Ensemble Allemagne (ICON EPS)','DWD, ~40 scénarios']];
 async function getEns(e,loc){
-  const r=await fetch('https://ensemble-api.open-meteo.com/v1/ensemble?latitude='+loc.lat+'&longitude='+loc.lon+'&hourly=snowfall,precipitation,rain,temperature_2m&models='+e[0]+'&timezone=auto&forecast_days=3&past_days=1');
+  const r=await fetch('https://ensemble-api.open-meteo.com/v1/ensemble?latitude='+loc.lat+'&longitude='+loc.lon+'&hourly=snowfall,precipitation,rain,temperature_2m&models='+e[0]+'&timezone=auto&forecast_days=3&past_days=2');
   if(!r.ok)throw new Error(r.status);
   const j=await r.json(),h=j.hourly||{},time=h.time||[];
   const mean=v=>{const ks=Object.keys(h).filter(k=>k===v||k.startsWith(v+'_'));return time.map((_,i)=>{const xs=ks.map(k=>h[k][i]).filter(x=>x!=null);return xs.length?xs.reduce((a,b)=>a+b,0)/xs.length:null})};
@@ -308,6 +317,7 @@ async function prevoir(mode, h) {
     const [ws, we] = windowFor(mode === 'veille' ? 'veille' : 'resume', off);
     res.push({ s, r: data.length ? analyse(data, ws, we, cfg.seuil_cm) : null });
     console.log(s.nom, data.length, 'sources');
+    if (MODE === 'test' && res.at(-1).r) console.log(res.at(-1).r.detail.join('\n'));
   }
   if (mode === 'resume') {
     const prev = lignes('previsions.jsonl'), d = dateLocale();
