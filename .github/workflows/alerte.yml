@@ -2,17 +2,21 @@ name: Alerte neige et glace
 
 on:
   schedule:
-    # Toutes les heures UTC qui peuvent tomber sur 17 h, 21 h, 1 h, 5 h, 9 h ou 13 h à Shawinigan
-    # (heure normale et heure d'été). Le script vérifie l'heure locale et ignore les autres.
-    - cron: '0 1,2,5,6,9,10,13,14,17,18,21,22 * * *'
+    # Toutes les heures. Le script décide selon l'heure locale (America/Toronto) :
+    # prévisions à 17 h, 21 h, 1 h, 5 h, 9 h, 13 h ; observations en direct de 18 h à 7 h ; bilans reçus à chaque passage.
+    - cron: '0 * * * *'
   workflow_dispatch:
     inputs:
       mode:
-        description: 'test (envoie tout de suite) ou auto'
+        description: 'test (envoie tout de suite), auto, resume, veille ou direct'
         default: 'test'
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: alerte
+  cancel-in-progress: false
 
 jobs:
   alerte:
@@ -28,3 +32,10 @@ jobs:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           MODE_MANUEL: ${{ github.event.inputs.mode }}
         run: node alerte/alerte.mjs "${MODE_MANUEL:-auto}"
+      - name: Garder l'historique (prévisions, bilans, poids)
+        run: |
+          git add data
+          if ! git diff --cached --quiet; then
+            git -c user.name="meteo-neige" -c user.email="actions@users.noreply.github.com" commit -m "Historique météo [skip ci]"
+            git pull --rebase -q && git push -q
+          fi

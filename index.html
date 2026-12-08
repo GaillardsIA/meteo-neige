@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Météo neige consensus</title>
-<meta name="claude:search" content="Outil qui interroge une vingtaine de modèles et services météo gratuits et calcule un consensus de neige et de risque de glace (verglas, regel) par secteur. On suit un ou plusieurs secteurs côte à côte, on choisit un seuil en centimètres et une période, et la page dit s'il faut sortir l'équipe pour déneiger ou saler, avec le niveau d'accord entre les sources, l'heure où le seuil serait atteint et un graphique d'accumulation.">
+<meta name="claude:search" content="Outil qui interroge une vingtaine de modèles et services météo gratuits et calcule un consensus de neige et de risque de glace (verglas, regel) par secteur. On suit un ou plusieurs secteurs côte à côte, on voit l’observation en direct de la station la plus proche, on entre le bilan de la nuit pour que l’outil apprenne quelles sources sont justes, on choisit un seuil en centimètres et une période, et la page dit s'il faut sortir l'équipe pour déneiger ou saler, avec le niveau d'accord entre les sources, l'heure où le seuil serait atteint et un graphique d'accumulation.">
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="icon-192.png">
@@ -64,6 +64,14 @@ button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .chip.go{background:var(--plow);color:#1a0700}.chip.watch{background:var(--warn);color:#1f1600}.chip.sleep{background:var(--ice);color:#fff}.chip.none{background:var(--line)}
 .sec small{color:var(--mute);font-size:14px}
 .del{position:absolute;top:6px;right:6px;min-height:36px;width:36px;padding:0;border:0;background:none;color:var(--mute);font-size:20px}
+.live{margin-top:14px;padding:10px 14px;border-radius:10px;background:var(--panel);border-left:5px solid var(--ice);font-weight:600}
+.live.alert{border-left-color:var(--plow)}
+.live small{display:block;font-weight:400;color:var(--mute);font-size:14px}
+.bilan{display:flex;flex-wrap:wrap;gap:12px 18px;align-items:end;padding:16px;border-radius:12px;background:var(--panel)}
+.bilan label{display:grid;gap:4px;font-size:14px;color:var(--mute)}
+.bilan .chk{display:flex;align-items:center;gap:8px;min-height:44px;font-size:16px;color:var(--ink)}
+.bilan .chk input{width:22px;height:22px;min-height:0}
+#bmsg{font-size:14px;margin-top:8px}
 .vact{font-size:20px;font-weight:700;margin-top:6px}
 .tf{min-height:260px}
 .figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(8.5em,1fr));gap:14px}
@@ -120,6 +128,7 @@ td small{display:block;color:var(--mute);font-size:13px}
     <button type="button" id="reload">Actualiser</button>
   </div>
   <div id="status"></div>
+  <div class="live" id="live" hidden></div>
 </div></header>
 
 <section class="band verdict none" id="vb"><div class="wrap vgrid">
@@ -141,8 +150,19 @@ td small{display:block;color:var(--mute);font-size:13px}
 
 <section class="band" style="padding-top:0"><div class="wrap">
   <h2>Ce que dit chaque source</h2>
-  <div class="scroll"><table class="stack"><thead><tr><th>Source</th><th style="text-align:right">Total</th><th>Début</th><th>Seuil atteint</th><th>Fin</th><th>Glace</th></tr></thead><tbody id="rows"></tbody></table></div>
+  <div class="scroll"><table class="stack"><thead><tr><th>Source</th><th style="text-align:right">Total</th><th>Début</th><th>Seuil atteint</th><th>Fin</th><th>Glace</th><th>Précision ici</th></tr></thead><tbody id="rows"></tbody></table></div>
   <p class="note" id="missing"></p>
+  <h2 style="margin-top:28px">Bilan de la nuit</h2>
+  <p class="note">Le matin, entrez combien il est vraiment tombé. Après 3 nuits, l’application sait quelles sources visent juste à vos secteurs et leur donne plus de poids. La colonne « Précision ici » montre l’erreur moyenne de chacune.</p>
+  <form class="bilan" id="bf">
+    <label>Nuit du<input id="bdate" type="date" required></label>
+    <label>Secteur<select id="bsec"></select></label>
+    <label>Neige tombée (cm)<input id="bcm" class="num" type="number" min="0" step="0.5" required></label>
+    <label class="chk"><input id="bgl" type="checkbox">Il y a eu de la glace</label>
+    <label>Canal ntfy<input id="btopic" type="text" autocomplete="off" placeholder="neige-…" required></label>
+    <button type="submit">Envoyer le bilan</button>
+  </form>
+  <div id="bmsg"></div>
   <p class="note">Sources gratuites : les modèles officiels redistribués par <a href="https://open-meteo.com/">Open-Meteo</a> (Environnement Canada GEM HRDPS, RDPS, GDPS ; NOAA GFS, HRRR, NBM, NAM ; ECMWF IFS et AIFS ; GraphCast de Google ; DWD, Météo-France, UKMO, JMA, KMA, etc.), quatre prévisions d'ensemble (moyenne de 20 à 50 scénarios chacune), <a href="https://www.yr.no/">MET Norway</a> et la prévision officielle rédigée par <a href="https://meteo.gc.ca/">Environnement Canada</a> (cumul tiré du texte, réparti sur la période). La décision regarde la part des sources qui dépassent le seuil et les chances calculées sur tous les scénarios d’ensemble. En mode <b>prudent</b> (par défaut), « Réveillez l’équipe » s’affiche dès que 35 % des sources ou 30 % des scénarios atteignent le seuil, et « À surveiller » dès 15 % ou 10 % : mieux vaut une sortie de trop qu’un client mécontent. En mode équilibré, il faut la majorité. Les modèles calculent la neige à environ 7:1 ; le ratio choisi corrige les totaux (en grand froid la neige est plus légère, donc plus épaisse). Risque de glace (sel) : pluie ou bruine verglaçante, pluie qui tombe sous 0 °C, ou chaussée mouillée (pluie, ou fonte quand il a fait +1 °C ou plus) dans les 12 heures avant que la température descende à -1 °C ou moins. C'est la température de l'air à 2 m : par nuit claire, l'asphalte peut geler plus tôt. Toujours vérifier les <a href="https://meteo.gc.ca/">avertissements officiels d'Environnement Canada</a>. La page se met à jour toute seule toutes les 30 minutes tant qu'elle est ouverte.</p>
 </div></section>
 
@@ -173,6 +193,10 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 const ms=t=>Date.parse(t+'Z');
 const fmt=m=>{const d=new Date(m);return DAYS[d.getUTCDay()]+' '+d.getUTCHours()+' h'};
 const cm=v=>(v<10?v.toFixed(1):Math.round(v)).toString().replace('.',',')+' cm';
+let POIDS={};
+const wOf=l=>(POIDS[l]&&POIDS[l].w)||1;
+const prec=l=>{const x=POIDS[l];return x&&x.n?'±'+String(x.mae).replace('.',',')+' cm ('+x.n+' nuit'+(x.n>1?'s':'')+')':'—'};
+const wmed=(v,w)=>{const o=v.map((x,i)=>[x,w[i]]).sort((a,b)=>a[0]-b[0]),T=w.reduce((a,b)=>a+b,0);let c=0;for(const [x,ww] of o){c+=ww;if(c>=T/2)return x}return o.length?o[o.length-1][0]:0};
 const med=a=>{const s=[...a].sort((x,y)=>x-y),n=s.length;return n?(n%2?s[(n-1)/2]:(s[n/2-1]+s[n/2])/2):0};
 
 let st={sectors:[{name:'Shawinigan-Sud',lat:46.5167,lon:-72.75},{name:'Notre-Dame-du-Mont-Carmel',lat:46.4833,lon:-72.65}],sel:0,thr:3,ratio:10,p:'night',mode:'prudent'};
@@ -314,13 +338,14 @@ function regles(p,P,M,thr,pi,mode){
 }
 function judge(ok,mem){
   const n=ok.length;if(!n)return null;
-  const tot=ok.map(m=>m.total),M=med(tot),k=tot.filter(x=>x>=st.thr).length,p=k/n,P=mem&&mem.length?mem.filter(x=>x>=st.thr).length/mem.length:null;
+  const tot=ok.map(m=>m.total),wt=ok.map(m=>wOf(m.label)),Wt=wt.reduce((a,b)=>a+b,0),M=wmed(tot,wt),k=tot.filter(x=>x>=st.thr).length,p=ok.reduce((a,m,i)=>a+(m.total>=st.thr?wt[i]:0),0)/Wt,P=mem&&mem.length?mem.filter(x=>x>=st.thr).length/mem.length:null;
   const iv=ok.filter(m=>m.ice),ki=iv.filter(m=>m.ice.t!=null),pi=iv.length?ki.length/iv.length:0;
   const [snowCls,iceCls]=regles(p,P,M,st.thr,pi,st.mode);
   const rank={sleep:0,watch:1,go:2};return {M,k,n,p,P,nm:mem?mem.length:0,pi,iv,ki,snowCls,iceCls,cls:rank[iceCls]>rank[snowCls]?iceCls:snowCls};
 }
 const WORD={go:'Réveillez l’équipe',watch:'À surveiller',sleep:'Dormez tranquilles',none:'Pas de données'};
 function strip(){
+  fillSec();
   $('sectors').innerHTML=st.sectors.map((loc,i)=>{use(i);const [ws,we]=windowFor(st.p);const cc=data.length?compute(ws,we):null,j=cc?judge(cc.ok,cc.mem):null;
     const c=j?j.cls:'none',det=j?'Neige '+cm(j.M)+' (médiane), glace '+Math.round(j.pi*100)+' % des sources':'Aucune source n’a répondu';
     return '<div class="sec'+(i===st.sel?' cur':'')+'" data-i="'+i+'" role="button" tabindex="0"><b>'+esc(loc.name)+'</b><span class="chip '+c+'">'+WORD[c]+'</span><small>'+esc(det)+'</small>'+(st.sectors.length>1?'<button type="button" class="del" data-del="'+i+'" aria-label="Retirer ce secteur">×</button>':'')+'</div>'}).join('');
@@ -355,7 +380,7 @@ function render(){
   $('figs').innerHTML=[[cm(M),'médiane des sources'],[cm(lo).replace(' cm','')+'–'+cm(hi),'écart entre sources'],[Math.round(p*100)+' %','des sources ≥ seuil'],[P!=null?Math.round(P*100)+' %':'—','chances (scénarios)'],[Math.round(pi*100)+' %','des sources : glace'],[sts.length>=n/2?fmt(Math.round(med(sts)/H)*H):'—','début de la neige'],[ens.length>=n/2?fmt(Math.round(med(ens)/H)*H):'—','fin de la neige']]
     .map(f=>'<div><span class="big">'+esc(f[0])+'</span><small>'+esc(f[1])+'</small></div>').join('');
   const top=Math.max(hi,st.thr,0.1);
-  $('rows').innerHTML=[...ok].sort((a,b)=>b.total-a.total).map(m=>'<tr><td><b>'+esc(m.label)+'</b><small>'+esc(m.org)+'</small></td><td class="n" data-l="Total">'+cm(m.total)+'<div class="bar'+(m.total>=st.thr?' hit':'')+'" style="width:'+Math.max(2,m.total/top*100)+'%"></div></td><td data-l="Début">'+(m.start?fmt(m.start):'—')+'</td><td data-l="Seuil atteint">'+(m.cross?fmt(m.cross):'non')+'</td><td data-l="Fin">'+(m.end?fmt(m.end):'—')+'</td><td data-l="Glace">'+(!m.ice?'—':m.ice.t?esc(m.ice.type)+', '+fmt(m.ice.t):'non')+'</td></tr>').join('');
+  $('rows').innerHTML=[...ok].sort((a,b)=>b.total-a.total).map(m=>'<tr><td><b>'+esc(m.label)+'</b><small>'+esc(m.org)+'</small></td><td class="n" data-l="Total">'+cm(m.total)+'<div class="bar'+(m.total>=st.thr?' hit':'')+'" style="width:'+Math.max(2,m.total/top*100)+'%"></div></td><td data-l="Début">'+(m.start?fmt(m.start):'—')+'</td><td data-l="Seuil atteint">'+(m.cross?fmt(m.cross):'non')+'</td><td data-l="Fin">'+(m.end?fmt(m.end):'—')+'</td><td data-l="Glace">'+(!m.ice?'—':m.ice.t?esc(m.ice.type)+', '+fmt(m.ice.t):'non')+'</td><td data-l="Précision ici">'+prec(m.label)+'</td></tr>').join('');
   const miss=[...partial.map(x=>x+' (ne couvre pas toute la période)'),...fails.map(x=>x+' (pas de réponse pour ce lieu)')];
   $('missing').textContent=miss.length?'Non comptées : '+miss.join(', ')+'.':'';
   drawChart(hours,ok);drawTemp(hours,ok);
@@ -426,7 +451,26 @@ $('sf').addEventListener('submit',async e=>{e.preventDefault();const q=$('q').va
   }catch(err){$('hits').textContent='Recherche impossible (connexion ?).'}});
 $('geo').addEventListener('click',()=>{if(!navigator.geolocation){$('status').textContent='Position non disponible sur cet appareil.';return}
   navigator.geolocation.getCurrentPosition(p=>setLoc({name:'Ma position ('+p.coords.latitude.toFixed(2)+', '+p.coords.longitude.toFixed(2)+')',lat:+p.coords.latitude.toFixed(4),lon:+p.coords.longitude.toFixed(4)}),()=>{$('status').textContent='Position refusée : cherchez plutôt la ville.'})});
-load();setInterval(load,30*60e3);
+const WX=[[/FZRA/,'pluie verglaçante'],[/FZDZ/,'bruine verglaçante'],[/PL/,'grésil'],[/BLSN/,'poudrerie'],[/SHSN/,'averses de neige'],[/SN/,'neige'],[/SG/,'neige en grains'],[/RA/,'pluie'],[/DZ/,'bruine']];
+const decode=wx=>(wx||'').split(' ').map(t=>{const f=WX.find(([re])=>re.test(t));return f?(t[0]==='+'?'forte ':t[0]==='-'?'faible ':'')+f[1]:null}).filter(Boolean).join(', ');
+async function live(){
+  try{const r=await fetch('https://aviationweather.gov/api/data/metar?ids=CYRQ&format=json&hours=2');const o=(await r.json()).sort((a,b)=>b.obsTime-a.obsTime)[0];if(!o)return;
+    const w=decode(o.wxString),bad=/neige|verglaç|grésil/.test(w)&&!/^poudrerie$/.test(w);
+    const el=$('live');el.hidden=false;el.className='live'+(bad?' alert':'');
+    el.innerHTML='En direct à l’aéroport de Trois-Rivières : '+esc(w||'pas de précipitations')+', '+esc(o.temp)+' °C<small>Observation de '+esc(new Date(o.obsTime*1000).toLocaleTimeString('fr-CA',{hour:'2-digit',minute:'2-digit'}))+', la station la plus proche de vos secteurs.</small>';
+  }catch(e){}
+}
+async function poids(){try{const r=await fetch('data/poids.json',{cache:'no-store'});if(r.ok){POIDS=(await r.json()).sources||{};sets.length&&render()}}catch(e){}}
+{const d=new Date(Date.now()-864e5);$('bdate').value=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
+function fillSec(){const v=$('bsec').value;$('bsec').innerHTML=st.sectors.map((x,i)=>'<option value="'+i+'">'+esc(x.name)+'</option>').join('');if(v)$('bsec').value=v}fillSec();
+try{$('btopic').value=localStorage.getItem('neige.topic')||''}catch(e){}
+$('bf').addEventListener('submit',async e=>{e.preventDefault();const topic=$('btopic').value.trim();try{localStorage.setItem('neige.topic',topic)}catch(er){}
+  const b={date:$('bdate').value,secteur:+$('bsec').value,cm:parseFloat($('bcm').value),glace:$('bgl').checked};
+  $('bmsg').textContent='Envoi…';
+  try{const r=await fetch('https://ntfy.sh',{method:'POST',body:JSON.stringify({topic,title:'Bilan reçu : '+st.sectors[b.secteur].name+', '+b.cm+' cm',message:JSON.stringify(b),tags:['bilan'],priority:1})});
+    $('bmsg').textContent=r.ok?'Bilan envoyé. Il sera pris en compte dans l’heure.':'Échec de l’envoi ('+r.status+'). Vérifiez le nom du canal.';
+  }catch(er){$('bmsg').textContent='Échec de l’envoi : vérifiez la connexion.'}});
+load();live();poids();setInterval(()=>{load();live()},30*60e3);
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&Date.now()-fetched>10*60e3)load()});
 }

@@ -1,9 +1,16 @@
 // Alerte neige et glace : même calcul que index.html, envoyé sur le cellulaire via ntfy.
 // Usage : node alerte/alerte.mjs auto|test   (auto : vérifie l'heure locale, voir cfg.heures)
 // Variable d'environnement NTFY_TOPIC : le nom secret du canal ntfy.
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 
 const cfg = JSON.parse(readFileSync(new URL('./config.json', import.meta.url), 'utf8'));
+const DATA = new URL('../data/', import.meta.url);
+const lire = (f, def) => { try { return JSON.parse(readFileSync(new URL(f, DATA), 'utf8')); } catch { return def; } };
+const lignes = f => { try { return readFileSync(new URL(f, DATA), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)); } catch { return []; } };
+const ecrire = (f, txt) => { if (!existsSync(DATA)) mkdirSync(DATA, { recursive: true }); writeFileSync(new URL(f, DATA), txt); };
+const POIDS = (lire('poids.json', {}).sources) || {};
+const wOf = label => (POIDS[label] && POIDS[label].w) || 1;
+const wmed = (vals, ws) => { const o = vals.map((v, i) => [v, ws[i]]).sort((a, b) => a[0] - b[0]); const tot = ws.reduce((a, b) => a + b, 0); let c = 0; for (const [v, w] of o) { c += w; if (c >= tot / 2) return v; } return o.length ? o[o.length - 1][0] : 0; };
 const MODE = process.argv[2] || 'test';
 const TOPIC = process.env.NTFY_TOPIC;
 const NTFY = process.env.NTFY_SERVER || 'https://ntfy.sh';
@@ -89,7 +96,8 @@ export function analyse(data, ws, we, thr) {
     if (m.members) for (const a of m.members) mem.push(hours.reduce((z, t) => z + (ix.has(t) ? (a[ix.get(t)] || 0) : 0), 0) * cfg.ratio_neige_eau / 7);
   }
   const n = ok.length; if (!n) return null;
-  const tot = ok.map(m => m.total), M = med(tot), k = tot.filter(x => x >= thr).length, p = k / n;
+  const tot = ok.map(m => m.total), wt = ok.map(m => wOf(m.label)), W = wt.reduce((a, b) => a + b, 0);
+  const M = wmed(tot, wt), k = tot.filter(x => x >= thr).length, p = ok.reduce((a, m, i) => a + (m.total >= thr ? wt[i] : 0), 0) / W;
   const iv = ok.filter(m => m.ice), ki = iv.filter(m => m.ice.t != null), pi = iv.length ? ki.length / iv.length : 0;
   const P = mem.length ? mem.filter(x => x >= thr).length / mem.length : null;
   const [snowCls, iceCls] = regles(p, P, M, thr, pi, cfg.prudence);
@@ -97,7 +105,7 @@ export function analyse(data, ws, we, thr) {
   const cr = ok.map(m => m.cross).filter(x => x != null);
   const types = {}; ki.forEach(m => types[m.ice.type] = (types[m.ice.type] || 0) + 1);
   return {
-    n, k, M, P, nm: mem.length, lo: Math.min(...tot), hi: Math.max(...tot), p, snowCls, iceCls, ki: ki.length, ni: iv.length, pi,
+    n, k, M, P, nm: mem.length, sources: Object.fromEntries(ok.map(m => [m.label, Math.round(m.total * 10) / 10])), lo: Math.min(...tot), hi: Math.max(...tot), p, snowCls, iceCls, ki: ki.length, ni: iv.length, pi,
     cls: rank[iceCls] > rank[snowCls] ? iceCls : snowCls,
     cross: cr.length ? Math.round(med(cr) / H) * H : null,
     iceT: ki.length ? Math.round(med(ki.map(m => m.ice.t)) / H) * H : null,
@@ -196,15 +204,93 @@ async function getEns(e,loc){
 
 const UA = { 'User-Agent': 'meteo-neige/1.0 github.com/GaillardsIA/meteo-neige' };
 
-async function main() {
-  const h = localHour();
-  let mode = MODE;
-  if (MODE === 'auto') {
-    if (!cfg.heures.includes(h)) { console.log(`Heure locale ${h} h : pas une heure de vérification.`); return; }
-    mode = h === cfg.heure_resume ? 'resume' : 'veille';
-  }
-  if (mode === 'resume' && !DRY && TOPIC && (await historique(2)).includes('resume')) { console.log('Résumé déjà envoyé.'); return; }
+// ---------- Observations en direct (aéroport le plus proche, METAR) ----------
+const WX = [[/FZRA/, 'pluie verglaçante'], [/FZDZ/, 'bruine verglaçante'], [/PL/, 'grésil'], [/BLSN/, 'poudrerie'], [/SHSN/, 'averses de neige'], [/SN/, 'neige'], [/SG/, 'neige en grains'], [/RA/, 'pluie'], [/DZ/, 'bruine']];
+export function decode(wx) {
+  if (!wx) return '';
+  return wx.split(' ').map(t => { const f = WX.find(([re]) => re.test(t)); if (!f) return null; const i = t.startsWith('+') ? 'forte ' : t.startsWith('-') ? 'faible ' : ''; return i + f[1]; }).filter(Boolean).join(', ');
+}
+export function lireObs(obs) {
+  // obs : METAR JSON (aviationweather.gov), du plus récent au plus ancien
+  if (!Array.isArray(obs)) return null;
+  const o = [...obs].sort((a, b) => b.obsTime - a.obsTime), now = o[0];
+  if (!now) return null;
+  const toks = x => (x.wxString || '').split(' ');
+  const neige = x => toks(x).some(t => /SN|SG/.test(t) && !/BLSN/.test(t));
+  const fort = x => toks(x).some(t => /SN/.test(t) && !/BLSN/.test(t) && !t.startsWith('-'));
+  const glace = x => toks(x).some(t => /FZRA|FZDZ|PL/.test(t)) || (toks(x).some(t => /RA|DZ/.test(t)) && x.temp != null && x.temp <= 0);
+  const recent = o.filter(x => now.obsTime - x.obsTime <= 2.2 * 3600);
+  const nNeige = recent.filter(neige).length;
+  return {
+    station: now.name || now.icaoId, temp: now.temp, wx: decode(now.wxString), t: now.obsTime * 1000,
+    neige: fort(now) || (neige(now) && nNeige >= 2), glace: glace(now) || recent.slice(0, 2).some(glace), fortNeige: fort(now),
+  };
+}
+async function getObs(station) {
+  const r = await fetch(`https://aviationweather.gov/api/data/metar?ids=${station}&format=json&hours=3`, { headers: UA });
+  if (!r.ok) throw new Error('METAR ' + r.status);
+  return lireObs(await r.json());
+}
+async function direct() {
+  let o; try { o = await getObs(cfg.station_metar); } catch (e) { console.log('Observation impossible :', e.message); return; }
+  if (!o) { console.log('Pas d’observation récente.'); return; }
+  console.log('Direct', cfg.station_metar, o.temp, o.wx || 'rien');
+  if (!o.neige && !o.glace) return;
+  const vu = await historique(12);
+  const quoi = [];
+  if (o.neige && !vu.includes('direct-neige') && !vu.some(t => /^s\d-neige-go$/.test(t))) quoi.push('neige');
+  if (o.glace && !vu.includes('direct-glace') && !vu.some(t => /^s\d-glace-go$/.test(t))) quoi.push('glace');
+  if (!quoi.length) { console.log('Déjà annoncé.'); return; }
+  const heure = new Intl.DateTimeFormat('fr-CA', { timeZone: cfg.fuseau, hour: 'numeric', minute: '2-digit' }).format(new Date(o.t));
+  const msg = `Observé à ${heure} à ${cfg.station_nom} : ${o.wx || 'précipitations'}, ${o.temp} °C.\n` +
+    (quoi.includes('glace') ? 'Risque de verglas sur les routes : salage à prévoir.\n' : '') +
+    (quoi.includes('neige') ? 'La neige tombe pour vrai alors que les prévisions n’annonçaient pas de sortie. Surveillez l’accumulation.' : '');
+  await envoyer(`En direct : ${quoi.includes('glace') ? 'verglas' : 'il neige'} en ce moment`, msg, (o.fortNeige || quoi.includes('glace')) ? 5 : 4, ['rotating_light', ...quoi.map(q => 'direct-' + q)]);
+}
 
+// ---------- Apprentissage : bilans de la nuit et poids des sources ----------
+async function recevoirBilans() {
+  if (!TOPIC) return false;
+  let msgs = [];
+  try { const r = await fetch(`${NTFY}/${TOPIC}/json?poll=1&since=12h`); msgs = (await r.text()).split('\n').filter(Boolean).map(l => JSON.parse(l)); } catch { return false; }
+  const deja = new Set(lignes('bilans.jsonl').map(b => b.id));
+  const nouveaux = [];
+  for (const m of msgs) {
+    if (!(m.tags || []).includes('bilan') || deja.has(m.id)) continue;
+    try { const b = JSON.parse(m.message); if (b.date && b.secteur != null && b.cm != null) nouveaux.push({ id: m.id, date: b.date, secteur: +b.secteur, cm: +b.cm, glace: !!b.glace }); } catch {}
+  }
+  if (!nouveaux.length) return false;
+  const tous = [...lignes('bilans.jsonl'), ...nouveaux];
+  ecrire('bilans.jsonl', tous.map(b => JSON.stringify(b)).join('\n') + '\n');
+  console.log(nouveaux.length, 'bilan(s) reçu(s)');
+  return true;
+}
+export function calculerPoids(prev, bilans) {
+  const err = {};
+  // Le dernier bilan pour une nuit et un secteur l'emporte.
+  const bil = new Map(bilans.map(b => [b.date + '|' + b.secteur, b]));
+  for (const b of bil.values()) {
+    const p = [...prev].reverse().find(x => x.date === b.date && x.secteur === b.secteur);
+    if (!p) continue;
+    for (const [lab, v] of Object.entries(p.sources)) (err[lab] = err[lab] || []).push(Math.abs(v - b.cm));
+  }
+  const out = {};
+  for (const [lab, e] of Object.entries(err)) { const r = e.slice(-20), mae = r.reduce((a, b) => a + b, 0) / r.length; out[lab] = { mae: Math.round(mae * 10) / 10, n: r.length }; }
+  const actifs = Object.values(out).filter(x => x.n >= 3);
+  if (actifs.length) {
+    const inv = x => 1 / (x.mae + 0.5), moy = actifs.reduce((a, x) => a + inv(x), 0) / actifs.length;
+    for (const x of Object.values(out)) x.w = x.n >= 3 ? Math.round(inv(x) / moy * 100) / 100 : 1;
+  }
+  return { maj: new Date().toISOString(), nuits: bil.size, sources: out };
+}
+function majPoids() {
+  ecrire('poids.json', JSON.stringify(calculerPoids(lignes('previsions.jsonl'), lignes('bilans.jsonl')), null, 1) + '\n');
+}
+const dateLocale = () => new Intl.DateTimeFormat('en-CA', { timeZone: cfg.fuseau }).format(new Date());
+
+// ---------- Prévisions ----------
+async function prevoir(mode, h) {
+  if (mode === 'resume' && !DRY && TOPIC && (await historique(2)).includes('resume')) { console.log('Résumé déjà envoyé.'); return; }
   const res = [];
   for (const s of cfg.secteurs) {
     const settled = await Promise.allSettled(MODELS.map(m => getModel(m, s)));
@@ -216,13 +302,18 @@ async function main() {
     res.push({ s, r: data.length ? analyse(data, ws, we, cfg.seuil_cm) : null });
     console.log(s.nom, data.length, 'sources');
   }
+  if (mode === 'resume') {
+    const prev = lignes('previsions.jsonl'), d = dateLocale();
+    res.forEach((x, i) => { if (x.r) prev.push({ date: d, secteur: i, sources: x.r.sources }); });
+    ecrire('previsions.jsonl', prev.map(x => JSON.stringify(x)).join('\n') + '\n');
+  }
   const pire = res.reduce((a, x) => x.r && RANK[x.r.cls] > RANK[a] ? x.r.cls : a, 'sleep');
   const tags = tagsFor(res);
   const msg = res.map(x => texte(x.s.nom, x.r)).join('\n\n');
   const icon = { go: 'rotating_light', watch: 'warning', sleep: 'zzz' };
 
   if (mode === 'veille') {
-    // Sonne seulement si la neige ou la glace d'un secteur monte d'un niveau par rapport à ce qui a été annoncé (depuis le dernier résumé).
+    // Sonne seulement si la neige ou la glace d'un secteur monte d'un niveau par rapport à ce qui a été annoncé.
     const vu = await historique(cfg.memoire_h);
     const deja = (i, k) => Math.max(0, ...['watch', 'go'].filter(c => vu.includes(`s${i}-${k}-${c}`)).map(c => RANK[c]));
     const pires = res.flatMap((x, i) => x.r ? ['neige', 'glace'].filter(k => RANK[k === 'neige' ? x.r.snowCls : x.r.iceCls] > deja(i, k)).map(k => k === 'neige' ? x.r.snowCls : x.r.iceCls) : []);
@@ -233,6 +324,15 @@ async function main() {
   }
   const title = (mode === 'test' ? 'TEST · ' : '') + 'Météo de la nuit : ' + WORD[pire].toLowerCase();
   await envoyer(title, msg, { go: 5, watch: 4, sleep: 2 }[pire], [icon[pire], ...(mode === 'test' ? [] : ['resume', ...tags])]);
+}
+
+async function main() {
+  const h = localHour();
+  if (await recevoirBilans()) majPoids();
+  if (MODE === 'test') { await prevoir('test', h); await direct(); return; }
+  if (MODE === 'direct' || cfg.direct_heures.includes(h)) await direct();
+  if (MODE === 'auto' && cfg.heures.includes(h)) await prevoir(h === cfg.heure_resume ? 'resume' : 'veille', h);
+  else if (MODE === 'resume' || MODE === 'veille') await prevoir(MODE, h);
 }
 
 if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop())) main().catch(e => { console.error(e); process.exit(1); });

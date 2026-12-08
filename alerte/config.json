@@ -26,5 +26,23 @@
       "lon": -72.65
     }
   ],
-  "prudence": "prudent"
+  "prudence": "prudent",
+  "station_metar": "CYRQ",
+  "station_nom": "l’aéroport de Trois-Rivières",
+  "direct_heures": [
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+  ]
 }
