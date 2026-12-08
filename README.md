@@ -1,6 +1,6 @@
 # Météo neige
 
-Page web qui compare une douzaine de modèles météo gratuits (Open-Meteo : Environnement Canada GEM/HRDPS, NOAA GFS/HRRR/NBM, ECMWF, ICON, ARPEGE, UKMO, JMA…) et calcule un consensus pour décider quand sortir l'équipe de déneigement :
+Page web qui compare plus de 20 sources météo gratuites : 17 modèles via Open-Meteo (Environnement Canada GEM/HRDPS, NOAA GFS/HRRR/NBM/NAM, ECMWF IFS/AIFS, GraphCast, ICON, ARPEGE, UKMO, JMA, KMA…), 4 prévisions d’ensemble, MET Norway et la prévision officielle d’Environnement Canada, et calcule un consensus pour décider quand sortir l'équipe de déneigement :
 
 - neige : médiane des sources et part des sources au-dessus du seuil (3 cm par défaut) ;
 - glace : pluie verglaçante, pluie puis gel, fonte puis gel (-1 °C) ;

@@ -14,6 +14,7 @@ const MODELS = [
   ['ncep_hrrr_conus', 'HRRR'], ['ncep_nbm_conus', 'NBM'], ['gfs_seamless', 'GFS'],
   ['ecmwf_ifs025', 'ECMWF IFS'], ['ecmwf_aifs025_single', 'ECMWF AIFS'], ['icon_seamless', 'ICON'],
   ['meteofrance_seamless', 'ARPEGE'], ['ukmo_seamless', 'UKMO'], ['jma_seamless', 'JMA'],
+  ['gfs_graphcast025', 'GraphCast'], ['ncep_nam_conus', 'NAM'], ['kma_seamless', 'KMA'],
   ['cma_grapes_global', 'GRAPES'], ['bom_access_global', 'ACCESS-G'],
 ];
 const H = 3600e3, DAYS = ['dim.', 'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.'];
@@ -43,7 +44,7 @@ export async function getModel(m, loc, fetchFn = fetch) {
 }
 
 function snowAt(m, i) {
-  const s = m.snow[i]; if (s != null) return s * cfg.ratio_neige_eau / 7;
+  const s = m.snow[i]; if (m.raw) return s; if (s != null) return s * cfg.ratio_neige_eau / 7;
   const p = m.pr[i], t = m.t[i]; if (p != null && t != null) return t <= 0.5 ? p * cfg.ratio_neige_eau / 10 : 0;
   return null;
 }
@@ -132,6 +133,59 @@ async function envoyer(title, message, priority, tags) {
   if (!r.ok) process.exit(1);
 }
 
+// Sources supplémentaires : MET Norway (yr.no) et la prévision officielle d'Environnement Canada.
+const locStr=(utcMs,off)=>new Date(utcMs+off*1000).toISOString().slice(0,16);
+export async function getMet(loc,off,headers){
+  const r=await fetch('https://api.met.no/weatherapi/locationforecast/2.0/complete?lat='+(+loc.lat).toFixed(4)+'&lon='+(+loc.lon).toFixed(4),headers?{headers}:undefined);
+  if(!r.ok)throw new Error(r.status);
+  const ts=((await r.json()).properties||{}).timeseries||[];
+  const time=[],snow=[],pr=[],t=[],rain=[],sh=[],wc=[];
+  for(const e of ts){const n1=e.data&&e.data.next_1_hours;if(!n1)continue;
+    const p=(n1.details||{}).precipitation_amount,sym=((n1.summary||{}).symbol_code)||'',tc=((e.data.instant||{}).details||{}).air_temperature;
+    const fs=/snow/.test(sym)?1:/sleet/.test(sym)?0.5:(p>0&&tc!=null&&tc<=0.5&&!/rain/.test(sym))?1:0;
+    time.push(locStr(Date.parse(e.time),off));pr.push(p==null?null:p);t.push(tc==null?null:tc);
+    snow.push(p==null?null:p*fs*0.7);rain.push(p==null?null:p*(1-fs));sh.push(0);wc.push(null)}
+  return {id:'metno',label:'MET Norway (yr.no)',org:'Institut météo de Norvège',time,snow,pr,t,rain,sh,wc,off};
+}
+async function getEC(loc,off){
+  const d=0.35,b=[loc.lon-d,loc.lat-d,+loc.lon+d,+loc.lat+d].join(',');
+  const r=await fetch('https://api.weather.gc.ca/collections/citypageweather-realtime/items?f=json&limit=20&bbox='+b);
+  if(!r.ok)throw new Error(r.status);
+  const fs=(await r.json()).features||[];if(!fs.length)throw new Error('aucune ville proche');
+  const dist=f=>{const c=(f.geometry||{}).coordinates||[0,0];return (c[0]-loc.lon)**2+(c[1]-loc.lat)**2};
+  const f=fs.sort((a,b)=>dist(a)-dist(b))[0],P=f.properties||{};
+  const tx=v=>v==null?'':typeof v==='object'?(v.en!=null?v.en:v.fr!=null?v.fr:(v.value!=null?tx(v.value):'')):String(v);
+  const fg=P.forecastGroup||{},fc=fg.forecasts||fg.forecast||[];if(!fc.length)throw new Error('pas de prévision');
+  const nowL=Date.now()+off*1000,d0=new Date(nowL),day=Date.UTC(d0.getUTCFullYear(),d0.getUTCMonth(),d0.getUTCDate());
+  const name=p=>(tx((p.period||{}).textForecastName)+' '+tx(p.period)).toLowerCase();
+  let start=/night|nuit/.test(name(fc[0]))?day+18*H:day+6*H;
+  const hrs=new Map(),temps=new Map();
+  for(const h of ((P.hourlyForecastGroup||{}).hourlyForecasts||[])){const ts=Date.parse(h.timestamp||tx(h.dateTimeUTC));const tv=parseFloat(tx(h.temperature));if(!isNaN(ts)&&!isNaN(tv))temps.set(Math.floor((ts+off*1000)/H)*H,tv)}
+  for(const p of fc){
+    const txt=tx(p.textSummary)+' '+JSON.stringify(p.precipitation||{});
+    let cmv=0;const m=txt.match(/amount[^.]*?(\d+)(?:\s*(?:to|à)\s*(\d+))?\s*cm/i)||txt.match(/(\d+)(?:\s*(?:to|à)\s*(\d+))?\s*cm/i);
+    if(m)cmv=m[2]?(+m[1]+ +m[2])/2:+m[1];else if(/flurries|snow/i.test(txt))cmv=/flurries/i.test(txt)?0.5:1;
+    const frz=/freezing (rain|drizzle)|ice pellets|pluie verglaçante|bruine verglaçante|grésil/i.test(txt);
+    for(let k=0;k<12;k++)hrs.set(start+k*H,{s:cmv/12,frz});
+    start+=12*H;
+  }
+  const keys=[...hrs.keys()].sort((a,b)=>a-b);
+  return {id:'eccc',label:'Environnement Canada (prévision officielle, '+tx(P.name)+')',org:'Prévision rédigée par les météorologues',raw:true,
+    time:keys.map(k=>new Date(k).toISOString().slice(0,16)),snow:keys.map(k=>hrs.get(k).s),pr:keys.map(()=>null),t:keys.map(k=>temps.has(k)?temps.get(k):null),
+    rain:keys.map(()=>null),sh:keys.map(()=>0),wc:keys.map(k=>hrs.get(k).frz?66:null),off};
+}
+const ENS=[['gem_global','Ensemble Canada (GEPS)','Environnement Canada, ~21 scénarios'],['gfs025','Ensemble É.-U. (GEFS)','NOAA, ~31 scénarios'],['ecmwf_ifs025','Ensemble Europe (ECMWF ENS)','Centre européen, ~51 scénarios'],['icon_seamless','Ensemble Allemagne (ICON EPS)','DWD, ~40 scénarios']];
+async function getEns(e,loc){
+  const r=await fetch('https://ensemble-api.open-meteo.com/v1/ensemble?latitude='+loc.lat+'&longitude='+loc.lon+'&hourly=snowfall,precipitation,rain,temperature_2m&models='+e[0]+'&timezone=auto&forecast_days=3&past_days=1');
+  if(!r.ok)throw new Error(r.status);
+  const j=await r.json(),h=j.hourly||{},time=h.time||[];
+  const mean=v=>{const ks=Object.keys(h).filter(k=>k===v||k.startsWith(v+'_'));return time.map((_,i)=>{const xs=ks.map(k=>h[k][i]).filter(x=>x!=null);return xs.length?xs.reduce((a,b)=>a+b,0)/xs.length:null})};
+  const n=Object.keys(h).filter(k=>k.startsWith('snowfall')).length;
+  return {id:'ens_'+e[0],label:e[1],org:e[2].replace(/~\d+/,String(n||'~')),time,snow:mean('snowfall'),pr:mean('precipitation'),t:mean('temperature_2m'),rain:mean('rain'),sh:time.map(()=>0),wc:time.map(()=>null),off:j.utc_offset_seconds||0};
+}
+
+const UA = { 'User-Agent': 'meteo-neige/1.0 github.com/GaillardsIA/meteo-neige' };
+
 async function main() {
   const h = localHour();
   let mode = MODE;
@@ -145,7 +199,9 @@ async function main() {
   for (const s of cfg.secteurs) {
     const settled = await Promise.allSettled(MODELS.map(m => getModel(m, s)));
     const data = settled.filter(x => x.status === 'fulfilled' && x.value.time.length).map(x => x.value);
-    const off = data.length ? data[0].off : 0;
+    const off = data.length ? data[0].off : -5 * 3600;
+    const ex = [() => getMet(s, off, UA), () => getEC(s, off), ...ENS.map(e => () => getEns(e, s))];
+    for (const r of await Promise.allSettled(ex.map(f => f()))) if (r.status === 'fulfilled' && r.value.time.length) data.push(r.value); else console.log('source en plus échouée :', r.reason && r.reason.message);
     const [ws, we] = windowFor(mode === 'veille' ? 'veille' : 'resume', off);
     res.push({ s, r: data.length ? analyse(data, ws, we, cfg.seuil_cm) : null });
     console.log(s.nom, data.length, 'sources');

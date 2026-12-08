@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Météo neige consensus</title>
-<meta name="claude:search" content="Outil qui interroge une douzaine de modèles météo gratuits et calcule un consensus de neige et de risque de glace (verglas, regel) par secteur. On suit un ou plusieurs secteurs côte à côte, on choisit un seuil en centimètres et une période, et la page dit s'il faut sortir l'équipe pour déneiger ou saler, avec le niveau d'accord entre les sources, l'heure où le seuil serait atteint et un graphique d'accumulation.">
+<meta name="claude:search" content="Outil qui interroge une vingtaine de modèles et services météo gratuits et calcule un consensus de neige et de risque de glace (verglas, regel) par secteur. On suit un ou plusieurs secteurs côte à côte, on choisit un seuil en centimètres et une période, et la page dit s'il faut sortir l'équipe pour déneiger ou saler, avec le niveau d'accord entre les sources, l'heure où le seuil serait atteint et un graphique d'accumulation.">
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="icon-192.png">
@@ -142,7 +142,7 @@ td small{display:block;color:var(--mute);font-size:13px}
   <h2>Ce que dit chaque source</h2>
   <div class="scroll"><table class="stack"><thead><tr><th>Source</th><th style="text-align:right">Total</th><th>Début</th><th>Seuil atteint</th><th>Fin</th><th>Glace</th></tr></thead><tbody id="rows"></tbody></table></div>
   <p class="note" id="missing"></p>
-  <p class="note">Toutes les prévisions viennent gratuitement d'<a href="https://open-meteo.com/">Open-Meteo</a>, qui redistribue les modèles officiels : Environnement Canada (GEM HRDPS, RDPS, GDPS), NOAA (GFS, HRRR, NBM), ECMWF, DWD, Météo-France, UKMO, JMA, etc. La décision utilise la <b>médiane</b> (moins sensible à une source extrême qu'une moyenne) et la part des sources qui dépassent le seuil. Les modèles calculent la neige à environ 7:1 ; le ratio choisi corrige les totaux (en grand froid la neige est plus légère, donc plus épaisse). Risque de glace (sel) : pluie ou bruine verglaçante, pluie qui tombe sous 0 °C, ou chaussée mouillée (pluie, ou fonte quand il a fait +1 °C ou plus) dans les 12 heures avant que la température descende à -1 °C ou moins. C'est la température de l'air à 2 m : par nuit claire, l'asphalte peut geler plus tôt. Toujours vérifier les <a href="https://meteo.gc.ca/">avertissements officiels d'Environnement Canada</a>. La page se met à jour toute seule toutes les 30 minutes tant qu'elle est ouverte.</p>
+  <p class="note">Sources gratuites : les modèles officiels redistribués par <a href="https://open-meteo.com/">Open-Meteo</a> (Environnement Canada GEM HRDPS, RDPS, GDPS ; NOAA GFS, HRRR, NBM, NAM ; ECMWF IFS et AIFS ; GraphCast de Google ; DWD, Météo-France, UKMO, JMA, KMA, etc.), quatre prévisions d'ensemble (moyenne de 20 à 50 scénarios chacune), <a href="https://www.yr.no/">MET Norway</a> et la prévision officielle rédigée par <a href="https://meteo.gc.ca/">Environnement Canada</a> (cumul tiré du texte, réparti sur la période). La décision utilise la <b>médiane</b> (moins sensible à une source extrême qu'une moyenne) et la part des sources qui dépassent le seuil. Les modèles calculent la neige à environ 7:1 ; le ratio choisi corrige les totaux (en grand froid la neige est plus légère, donc plus épaisse). Risque de glace (sel) : pluie ou bruine verglaçante, pluie qui tombe sous 0 °C, ou chaussée mouillée (pluie, ou fonte quand il a fait +1 °C ou plus) dans les 12 heures avant que la température descende à -1 °C ou moins. C'est la température de l'air à 2 m : par nuit claire, l'asphalte peut geler plus tôt. Toujours vérifier les <a href="https://meteo.gc.ca/">avertissements officiels d'Environnement Canada</a>. La page se met à jour toute seule toutes les 30 minutes tant qu'elle est ouverte.</p>
 </div></section>
 
 <script>
@@ -160,6 +160,9 @@ const MODELS=[
  ['meteofrance_seamless','ARPEGE','Météo-France'],
  ['ukmo_seamless','UKMO','Met Office (R.-U.)'],
  ['jma_seamless','JMA','Japon'],
+ ['gfs_graphcast025','GraphCast (IA de Google)','Google DeepMind / NOAA'],
+ ['ncep_nam_conus','NAM 3 km','NOAA (É.-U.)'],
+ ['kma_seamless','KMA','Corée du Sud'],
  ['cma_grapes_global','GRAPES','Chine'],
  ['bom_access_global','ACCESS-G','Australie']
 ];
@@ -186,12 +189,67 @@ async function getModel(m,loc){
   return {id:m[0],label:m[1],org:m[2],time:h.time||[],snow:k('snowfall'),pr:k('precipitation'),t:k('temperature_2m'),rain:k('rain'),sh:k('showers'),wc:k('weather_code'),off:j.utc_offset_seconds||0};
 }
 
+// Sources supplémentaires : MET Norway (yr.no) et la prévision officielle d'Environnement Canada.
+const locStr=(utcMs,off)=>new Date(utcMs+off*1000).toISOString().slice(0,16);
+async function getMet(loc,off,headers){
+  const r=await fetch('https://api.met.no/weatherapi/locationforecast/2.0/complete?lat='+(+loc.lat).toFixed(4)+'&lon='+(+loc.lon).toFixed(4),headers?{headers}:undefined);
+  if(!r.ok)throw new Error(r.status);
+  const ts=((await r.json()).properties||{}).timeseries||[];
+  const time=[],snow=[],pr=[],t=[],rain=[],sh=[],wc=[];
+  for(const e of ts){const n1=e.data&&e.data.next_1_hours;if(!n1)continue;
+    const p=(n1.details||{}).precipitation_amount,sym=((n1.summary||{}).symbol_code)||'',tc=((e.data.instant||{}).details||{}).air_temperature;
+    const fs=/snow/.test(sym)?1:/sleet/.test(sym)?0.5:(p>0&&tc!=null&&tc<=0.5&&!/rain/.test(sym))?1:0;
+    time.push(locStr(Date.parse(e.time),off));pr.push(p==null?null:p);t.push(tc==null?null:tc);
+    snow.push(p==null?null:p*fs*0.7);rain.push(p==null?null:p*(1-fs));sh.push(0);wc.push(null)}
+  return {id:'metno',label:'MET Norway (yr.no)',org:'Institut météo de Norvège',time,snow,pr,t,rain,sh,wc,off};
+}
+async function getEC(loc,off){
+  const d=0.35,b=[loc.lon-d,loc.lat-d,+loc.lon+d,+loc.lat+d].join(',');
+  const r=await fetch('https://api.weather.gc.ca/collections/citypageweather-realtime/items?f=json&limit=20&bbox='+b);
+  if(!r.ok)throw new Error(r.status);
+  const fs=(await r.json()).features||[];if(!fs.length)throw new Error('aucune ville proche');
+  const dist=f=>{const c=(f.geometry||{}).coordinates||[0,0];return (c[0]-loc.lon)**2+(c[1]-loc.lat)**2};
+  const f=fs.sort((a,b)=>dist(a)-dist(b))[0],P=f.properties||{};
+  const tx=v=>v==null?'':typeof v==='object'?(v.en!=null?v.en:v.fr!=null?v.fr:(v.value!=null?tx(v.value):'')):String(v);
+  const fg=P.forecastGroup||{},fc=fg.forecasts||fg.forecast||[];if(!fc.length)throw new Error('pas de prévision');
+  const nowL=Date.now()+off*1000,d0=new Date(nowL),day=Date.UTC(d0.getUTCFullYear(),d0.getUTCMonth(),d0.getUTCDate());
+  const name=p=>(tx((p.period||{}).textForecastName)+' '+tx(p.period)).toLowerCase();
+  let start=/night|nuit/.test(name(fc[0]))?day+18*H:day+6*H;
+  const hrs=new Map(),temps=new Map();
+  for(const h of ((P.hourlyForecastGroup||{}).hourlyForecasts||[])){const ts=Date.parse(h.timestamp||tx(h.dateTimeUTC));const tv=parseFloat(tx(h.temperature));if(!isNaN(ts)&&!isNaN(tv))temps.set(Math.floor((ts+off*1000)/H)*H,tv)}
+  for(const p of fc){
+    const txt=tx(p.textSummary)+' '+JSON.stringify(p.precipitation||{});
+    let cmv=0;const m=txt.match(/amount[^.]*?(\d+)(?:\s*(?:to|à)\s*(\d+))?\s*cm/i)||txt.match(/(\d+)(?:\s*(?:to|à)\s*(\d+))?\s*cm/i);
+    if(m)cmv=m[2]?(+m[1]+ +m[2])/2:+m[1];else if(/flurries|snow/i.test(txt))cmv=/flurries/i.test(txt)?0.5:1;
+    const frz=/freezing (rain|drizzle)|ice pellets|pluie verglaçante|bruine verglaçante|grésil/i.test(txt);
+    for(let k=0;k<12;k++)hrs.set(start+k*H,{s:cmv/12,frz});
+    start+=12*H;
+  }
+  const keys=[...hrs.keys()].sort((a,b)=>a-b);
+  return {id:'eccc',label:'Environnement Canada (prévision officielle, '+tx(P.name)+')',org:'Prévision rédigée par les météorologues',raw:true,
+    time:keys.map(k=>new Date(k).toISOString().slice(0,16)),snow:keys.map(k=>hrs.get(k).s),pr:keys.map(()=>null),t:keys.map(k=>temps.has(k)?temps.get(k):null),
+    rain:keys.map(()=>null),sh:keys.map(()=>0),wc:keys.map(k=>hrs.get(k).frz?66:null),off};
+}
+const ENS=[['gem_global','Ensemble Canada (GEPS)','Environnement Canada, ~21 scénarios'],['gfs025','Ensemble É.-U. (GEFS)','NOAA, ~31 scénarios'],['ecmwf_ifs025','Ensemble Europe (ECMWF ENS)','Centre européen, ~51 scénarios'],['icon_seamless','Ensemble Allemagne (ICON EPS)','DWD, ~40 scénarios']];
+async function getEns(e,loc){
+  const r=await fetch('https://ensemble-api.open-meteo.com/v1/ensemble?latitude='+loc.lat+'&longitude='+loc.lon+'&hourly=snowfall,precipitation,rain,temperature_2m&models='+e[0]+'&timezone=auto&forecast_days=3&past_days=1');
+  if(!r.ok)throw new Error(r.status);
+  const j=await r.json(),h=j.hourly||{},time=h.time||[];
+  const mean=v=>{const ks=Object.keys(h).filter(k=>k===v||k.startsWith(v+'_'));return time.map((_,i)=>{const xs=ks.map(k=>h[k][i]).filter(x=>x!=null);return xs.length?xs.reduce((a,b)=>a+b,0)/xs.length:null})};
+  const n=Object.keys(h).filter(k=>k.startsWith('snowfall')).length;
+  return {id:'ens_'+e[0],label:e[1],org:e[2].replace(/~\d+/,String(n||'~')),time,snow:mean('snowfall'),pr:mean('precipitation'),t:mean('temperature_2m'),rain:mean('rain'),sh:time.map(()=>0),wc:time.map(()=>null),off:j.utc_offset_seconds||0};
+}
+const NSRC=()=>MODELS.length+2+ENS.length;
 async function load(){
-  $('status').textContent='Interrogation de '+MODELS.length+' sources pour '+st.sectors.length+' secteur'+(st.sectors.length>1?'s':'')+'…';
+  $('status').textContent='Interrogation de '+NSRC()+' sources pour '+st.sectors.length+' secteur'+(st.sectors.length>1?'s':'')+'…';
   sets=await Promise.all(st.sectors.map(async loc=>{
     const res=await Promise.allSettled(MODELS.map(m=>getModel(m,loc)));const d=[],f=[];
     res.forEach((r,i)=>r.status==='fulfilled'&&r.value.time.length?d.push(r.value):f.push(MODELS[i][1]));
-    return {data:d,fails:f,off:d.length?d[0].off:0}}));
+    const off0=d.length?d[0].off:-5*3600;
+    const ex=[['MET Norway',()=>getMet(loc,off0)],['Environnement Canada (officiel)',()=>getEC(loc,off0)],...ENS.map(e=>[e[1],()=>getEns(e,loc)])];
+    const rx=await Promise.allSettled(ex.map(x=>x[1]()));
+    rx.forEach((r,i)=>r.status==='fulfilled'&&r.value.time.length?d.push(r.value):f.push(ex[i][0]));
+    return {data:d,fails:f,off:off0}}));
   if(!sets.some(x=>x.data.length)){$('status').innerHTML='<span class="err">Impossible de joindre les serveurs météo. Vérifiez la connexion internet puis appuyez sur Actualiser.</span>';return}
   fetched=Date.now();$('status').textContent='';
   render();
@@ -207,7 +265,7 @@ function windowFor(p){
 }
 
 function snowAt(m,i){
-  const s=m.snow[i];if(s!=null)return s*st.ratio/7;
+  const s=m.snow[i];if(m.raw)return s;if(s!=null)return s*st.ratio/7;
   const p=m.pr[i],t=m.t[i];if(p!=null&&t!=null)return t<=0.5?p*st.ratio/10:0;
   return null;
 }
