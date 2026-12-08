@@ -5,6 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Météo neige consensus</title>
 <meta name="claude:search" content="Outil qui interroge une douzaine de modèles météo gratuits et calcule un consensus de neige et de risque de glace (verglas, regel) par secteur. On suit un ou plusieurs secteurs côte à côte, on choisit un seuil en centimètres et une période, et la page dit s'il faut sortir l'équipe pour déneiger ou saler, avec le niveau d'accord entre les sources, l'heure où le seuil serait atteint et un graphique d'accumulation.">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#0a1122">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Météo neige">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@700;800&family=Red+Hat+Text:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -357,6 +363,8 @@ $('sf').addEventListener('submit',async e=>{e.preventDefault();const q=$('q').va
 $('geo').addEventListener('click',()=>{if(!navigator.geolocation){$('status').textContent='Position non disponible sur cet appareil.';return}
   navigator.geolocation.getCurrentPosition(p=>setLoc({name:'Ma position ('+p.coords.latitude.toFixed(2)+', '+p.coords.longitude.toFixed(2)+')',lat:+p.coords.latitude.toFixed(4),lon:+p.coords.longitude.toFixed(4)}),()=>{$('status').textContent='Position refusée : cherchez plutôt la ville.'})});
 load();setInterval(load,30*60e3);
+if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&Date.now()-fetched>10*60e3)load()});
 }
 </script>
 </body>
