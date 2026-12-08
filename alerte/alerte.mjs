@@ -1,11 +1,10 @@
 // Alerte neige et glace : même calcul que index.html, envoyé sur le cellulaire via ntfy.
-// Usage : node alerte/alerte.mjs soir|nuit|test [heure_locale_attendue]
+// Usage : node alerte/alerte.mjs auto|test   (auto : vérifie l'heure locale, voir cfg.heures)
 // Variable d'environnement NTFY_TOPIC : le nom secret du canal ntfy.
 import { readFileSync } from 'node:fs';
 
 const cfg = JSON.parse(readFileSync(new URL('./config.json', import.meta.url), 'utf8'));
 const MODE = process.argv[2] || 'test';
-const HEURE = process.argv[3] != null && process.argv[3] !== '' ? +process.argv[3] : null;
 const TOPIC = process.env.NTFY_TOPIC;
 const NTFY = process.env.NTFY_SERVER || 'https://ntfy.sh';
 const DRY = process.env.DRY_RUN === '1';
@@ -100,28 +99,30 @@ export function analyse(data, ws, we, thr) {
 function windowFor(mode, off) {
   const now = Date.now() + off * 1000, cur = Math.floor(now / H) * H, d = new Date(cur);
   const day = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()), end = cfg.fin_de_nuit_h;
-  if (mode === 'nuit') return [cur, d.getUTCHours() < end ? day + end * H : day + (24 + end) * H];
-  return [day + 17 * H, day + (24 + end) * H];
+  if (mode === 'resume') return [Math.max(cur, day + 17 * H), day + (24 + end) * H];
+  return [cur, cur + cfg.horizon_h * H];
 }
 
 const WORD = { go: 'Réveillez l’équipe', watch: 'À surveiller', sleep: 'Dormez tranquilles' };
+const RANK = { sleep: 0, watch: 1, go: 2 };
 function texte(nom, r) {
   if (!r) return `${nom} : pas de données.`;
   const act = []; if (r.snowCls !== 'sleep') act.push(r.snowCls === 'go' ? 'déneiger' : 'neige possible'); if (r.iceCls !== 'sleep') act.push(r.iceCls === 'go' ? 'saler' : 'glace possible');
   let s = `${nom} : ${WORD[r.cls].toUpperCase()}${act.length ? ' (' + act.join(' et ') + ')' : ''}\n`;
   s += `Neige ${cm(r.M)} (sources entre ${cm(r.lo).replace(' cm', '')} et ${cm(r.hi)}), ${r.k}/${r.n} sources ≥ ${cfg.seuil_cm} cm`;
-  if (r.cross) s += `, seuil vers ${hh(r.cross)}`;
+  if (r.cross) s += `, seuil vers ${fmt(r.cross)}`;
   s += '.\n';
-  s += r.ki ? `Glace : ${r.ki}/${r.ni} sources, surtout ${r.iceType}, vers ${hh(r.iceT)}.` : `Glace : aucun risque prévu (${r.ni} sources).`;
+  s += r.ki ? `Glace : ${r.ki}/${r.ni} sources, surtout ${r.iceType}, vers ${fmt(r.iceT)}.` : `Glace : aucun risque prévu (${r.ni} sources).`;
   return s;
 }
+// Étiquettes ntfy : s<secteur>-<neige|glace>-<niveau>, et "resume" pour le résumé de 17 h.
+const tagsFor = res => res.flatMap((x, i) => x.r ? [`s${i}-neige-${x.r.snowCls}`, `s${i}-glace-${x.r.iceCls}`] : []);
 
-async function dejaAverti(tag) {
+async function historique(heures) {
   try {
-    const r = await fetch(`${NTFY}/${TOPIC}/json?poll=1&since=12h`);
-    const txt = await r.text();
-    return txt.split('\n').filter(Boolean).some(l => { try { return (JSON.parse(l).tags || []).includes(tag); } catch { return false; } });
-  } catch { return false; }
+    const r = await fetch(`${NTFY}/${TOPIC}/json?poll=1&since=${heures}h`);
+    return (await r.text()).split('\n').filter(Boolean).flatMap(l => { try { return JSON.parse(l).tags || []; } catch { return []; } });
+  } catch { return []; }
 }
 
 async function envoyer(title, message, priority, tags) {
@@ -132,33 +133,40 @@ async function envoyer(title, message, priority, tags) {
 }
 
 async function main() {
-  if (HEURE != null && MODE !== 'test' && localHour() !== HEURE) { console.log(`Heure locale ${localHour()} h ≠ ${HEURE} h : rien à faire (changement d'heure).`); return; }
+  const h = localHour();
+  let mode = MODE;
+  if (MODE === 'auto') {
+    if (!cfg.heures.includes(h)) { console.log(`Heure locale ${h} h : pas une heure de vérification.`); return; }
+    mode = h === cfg.heure_resume ? 'resume' : 'veille';
+  }
+  if (mode === 'resume' && !DRY && TOPIC && (await historique(2)).includes('resume')) { console.log('Résumé déjà envoyé.'); return; }
+
   const res = [];
   for (const s of cfg.secteurs) {
     const settled = await Promise.allSettled(MODELS.map(m => getModel(m, s)));
     const data = settled.filter(x => x.status === 'fulfilled' && x.value.time.length).map(x => x.value);
     const off = data.length ? data[0].off : 0;
-    const [ws, we] = windowFor(MODE === 'nuit' ? 'nuit' : 'soir', off);
+    const [ws, we] = windowFor(mode === 'veille' ? 'veille' : 'resume', off);
     res.push({ s, r: data.length ? analyse(data, ws, we, cfg.seuil_cm) : null });
     console.log(s.nom, data.length, 'sources');
   }
-  const rank = { sleep: 0, watch: 1, go: 2 };
-  const pire = res.reduce((a, x) => x.r && rank[x.r.cls] > rank[a] ? x.r.cls : a, 'sleep');
+  const pire = res.reduce((a, x) => x.r && RANK[x.r.cls] > RANK[a] ? x.r.cls : a, 'sleep');
+  const tags = tagsFor(res);
   const msg = res.map(x => texte(x.s.nom, x.r)).join('\n\n');
-  const goTags = res.map((x, i) => x.r && x.r.cls === 'go' ? 'go' + i : null).filter(Boolean);
+  const icon = { go: 'rotating_light', watch: 'warning', sleep: 'zzz' };
 
-  if (MODE === 'nuit') {
-    // La nuit, on ne réveille que si un secteur passe à « Réveillez l'équipe » et qu'on ne l'a pas déjà dit à 17 h.
-    const nouveaux = [];
-    for (const t of goTags) if (!(await dejaAverti(t))) nouveaux.push(t);
-    if (!nouveaux.length) { console.log('Rien de nouveau cette nuit.'); return; }
-    await envoyer('Mise à jour de nuit : réveillez l’équipe', msg, 5, ['rotating_light', ...goTags]);
+  if (mode === 'veille') {
+    // Sonne seulement si la neige ou la glace d'un secteur monte d'un niveau par rapport à ce qui a été annoncé (depuis le dernier résumé).
+    const vu = await historique(cfg.memoire_h);
+    const deja = (i, k) => Math.max(0, ...['watch', 'go'].filter(c => vu.includes(`s${i}-${k}-${c}`)).map(c => RANK[c]));
+    const pires = res.flatMap((x, i) => x.r ? ['neige', 'glace'].filter(k => RANK[k === 'neige' ? x.r.snowCls : x.r.iceCls] > deja(i, k)).map(k => k === 'neige' ? x.r.snowCls : x.r.iceCls) : []);
+    if (!pires.length) { console.log('Pas pire que ce qui a été annoncé : pas de notification.'); return; }
+    const niv = pires.includes('go') ? 'go' : 'watch';
+    await envoyer(`Mise à jour ${h} h : ça empire, ${WORD[niv].toLowerCase()}`, msg, niv === 'go' ? 5 : 4, [icon[niv], ...tags]);
     return;
   }
-  const title = (MODE === 'test' ? 'TEST · ' : '') + 'Météo de la nuit : ' + WORD[pire].toLowerCase();
-  const prio = { go: 5, watch: 4, sleep: 2 }[pire];
-  const icon = { go: 'rotating_light', watch: 'warning', sleep: 'zzz' }[pire];
-  await envoyer(title, msg, prio, [icon, ...(MODE === 'test' ? [] : goTags)]);
+  const title = (mode === 'test' ? 'TEST · ' : '') + 'Météo de la nuit : ' + WORD[pire].toLowerCase();
+  await envoyer(title, msg, { go: 5, watch: 4, sleep: 2 }[pire], [icon[pire], ...(mode === 'test' ? [] : ['resume', ...tags])]);
 }
 
 if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop())) main().catch(e => { console.error(e); process.exit(1); });

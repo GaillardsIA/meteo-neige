@@ -12,7 +12,7 @@ Tout est dans `index.html`, sans serveur ni clé d'API.
 
 `.github/workflows/alerte.yml` lance `alerte/alerte.mjs` :
 
-- tous les jours à 17 h : résumé de la nuit (17 h → 8 h) pour chaque secteur ;
-- à 23 h et à 3 h : nouvelle alerte seulement si un secteur passe à « Réveillez l'équipe » et que ce n'était pas déjà annoncé à 17 h.
+- à 17 h : résumé de la nuit (17 h → 8 h) pour chaque secteur, toujours envoyé ;
+- à 21 h, 1 h, 5 h, 9 h et 13 h : revérification des 16 prochaines heures ; notification seulement si la neige ou la glace d'un secteur monte d'un niveau par rapport à ce qui a déjà été annoncé.
 
 Les messages arrivent par [ntfy](https://ntfy.sh) (application gratuite). Le nom du canal est gardé secret dans le secret `NTFY_TOPIC` du dépôt. Les réglages (seuil, secteurs) sont dans `alerte/config.json`.

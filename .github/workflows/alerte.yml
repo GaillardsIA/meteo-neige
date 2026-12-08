@@ -2,18 +2,13 @@ name: Alerte neige et glace
 
 on:
   schedule:
-    # Heures en UTC : deux lignes par alerte pour couvrir l'heure d'été et l'heure normale.
-    # Le script ne s'exécute que si l'heure locale (America/Toronto) correspond.
-    - cron: '0 21 * * *'   # 17 h (heure d'été)
-    - cron: '0 22 * * *'   # 17 h (heure normale)
-    - cron: '0 3 * * *'    # 23 h (heure d'été)
-    - cron: '0 4 * * *'    # 23 h (heure normale)
-    - cron: '0 7 * * *'    # 3 h (heure d'été)
-    - cron: '0 8 * * *'    # 3 h (heure normale)
+    # Toutes les heures UTC qui peuvent tomber sur 17 h, 21 h, 1 h, 5 h, 9 h ou 13 h à Shawinigan
+    # (heure normale et heure d'été). Le script vérifie l'heure locale et ignore les autres.
+    - cron: '0 1,2,5,6,9,10,13,14,17,18,21,22 * * *'
   workflow_dispatch:
     inputs:
       mode:
-        description: 'test (envoie tout de suite), soir ou nuit'
+        description: 'test (envoie tout de suite) ou auto'
         default: 'test'
 
 permissions:
@@ -31,12 +26,5 @@ jobs:
       - name: Calculer et envoyer
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
-          SCHED: ${{ github.event.schedule }}
           MODE_MANUEL: ${{ github.event.inputs.mode }}
-        run: |
-          case "$SCHED" in
-            "0 21 * * *"|"0 22 * * *") node alerte/alerte.mjs soir 17 ;;
-            "0 3 * * *"|"0 4 * * *")   node alerte/alerte.mjs nuit 23 ;;
-            "0 7 * * *"|"0 8 * * *")   node alerte/alerte.mjs nuit 3 ;;
-            *) node alerte/alerte.mjs "${MODE_MANUEL:-test}" ;;
-          esac
+        run: node alerte/alerte.mjs "${MODE_MANUEL:-auto}"

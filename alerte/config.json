@@ -2,9 +2,28 @@
   "seuil_cm": 3,
   "ratio_neige_eau": 10,
   "fuseau": "America/Toronto",
+  "heures": [
+    17,
+    21,
+    1,
+    5,
+    9,
+    13
+  ],
+  "heure_resume": 17,
   "fin_de_nuit_h": 8,
+  "horizon_h": 16,
+  "memoire_h": 16,
   "secteurs": [
-    { "nom": "Shawinigan-Sud", "lat": 46.5167, "lon": -72.75 },
-    { "nom": "Notre-Dame-du-Mont-Carmel", "lat": 46.4833, "lon": -72.65 }
+    {
+      "nom": "Shawinigan-Sud",
+      "lat": 46.5167,
+      "lon": -72.75
+    },
+    {
+      "nom": "Notre-Dame-du-Mont-Carmel",
+      "lat": 46.4833,
+      "lon": -72.65
+    }
   ]
 }
