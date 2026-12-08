@@ -1,0 +1,42 @@
+name: Alerte neige et glace
+
+on:
+  schedule:
+    # Heures en UTC : deux lignes par alerte pour couvrir l'heure d'été et l'heure normale.
+    # Le script ne s'exécute que si l'heure locale (America/Toronto) correspond.
+    - cron: '0 21 * * *'   # 17 h (heure d'été)
+    - cron: '0 22 * * *'   # 17 h (heure normale)
+    - cron: '0 3 * * *'    # 23 h (heure d'été)
+    - cron: '0 4 * * *'    # 23 h (heure normale)
+    - cron: '0 7 * * *'    # 3 h (heure d'été)
+    - cron: '0 8 * * *'    # 3 h (heure normale)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'test (envoie tout de suite), soir ou nuit'
+        default: 'test'
+
+permissions:
+  contents: read
+
+jobs:
+  alerte:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Calculer et envoyer
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          SCHED: ${{ github.event.schedule }}
+          MODE_MANUEL: ${{ github.event.inputs.mode }}
+        run: |
+          case "$SCHED" in
+            "0 21 * * *"|"0 22 * * *") node alerte/alerte.mjs soir 17 ;;
+            "0 3 * * *"|"0 4 * * *")   node alerte/alerte.mjs nuit 23 ;;
+            "0 7 * * *"|"0 8 * * *")   node alerte/alerte.mjs nuit 3 ;;
+            *) node alerte/alerte.mjs "${MODE_MANUEL:-test}" ;;
+          esac

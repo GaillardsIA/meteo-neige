@@ -7,3 +7,12 @@ Page web qui compare une douzaine de modèles météo gratuits (Open-Meteo : Env
 - plusieurs secteurs côte à côte.
 
 Tout est dans `index.html`, sans serveur ni clé d'API.
+
+## Alertes sur le cellulaire
+
+`.github/workflows/alerte.yml` lance `alerte/alerte.mjs` :
+
+- tous les jours à 17 h : résumé de la nuit (17 h → 8 h) pour chaque secteur ;
+- à 23 h et à 3 h : nouvelle alerte seulement si un secteur passe à « Réveillez l'équipe » et que ce n'était pas déjà annoncé à 17 h.
+
+Les messages arrivent par [ntfy](https://ntfy.sh) (application gratuite). Le nom du canal est gardé secret dans le secret `NTFY_TOPIC` du dépôt. Les réglages (seuil, secteurs) sont dans `alerte/config.json`.
