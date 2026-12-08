@@ -41,7 +41,7 @@ export async function getModel(m, loc, fetchFn = fetch) {
   for (let a = 0; a < 3; a++) {
     try {
       const r = await fetchFn(u);
-      if (!r.ok) { if (r.status === 400) throw new Error('400'); continue; }
+      if (!r.ok) { if (r.status === 400) throw new Error('400'); await new Promise(z => setTimeout(z, 3000 * (a + 1))); continue; }
       const j = await r.json(), h = j.hourly || {};
       const k = n => h[Object.keys(h).find(x => x === n || x.startsWith(n + '_'))] || [];
       return { id: m[0], label: m[1], time: h.time || [], snow: k('snowfall'), pr: k('precipitation'), t: k('temperature_2m'), rain: k('rain'), sh: k('showers'), wc: k('weather_code'), off: j.utc_offset_seconds || 0 };
@@ -289,11 +289,18 @@ function majPoids() {
 const dateLocale = () => new Intl.DateTimeFormat('en-CA', { timeZone: cfg.fuseau }).format(new Date());
 
 // ---------- Prévisions ----------
+// Quelques requêtes à la fois, pour ne pas se faire refuser par Open-Meteo.
+async function enLot(fns, n) {
+  const out = new Array(fns.length); let i = 0;
+  await Promise.all(Array.from({ length: n }, async () => { while (i < fns.length) { const k = i++; try { out[k] = { status: 'fulfilled', value: await fns[k]() }; } catch (e) { out[k] = { status: 'rejected', reason: e }; } } }));
+  return out;
+}
 async function prevoir(mode, h) {
   if (mode === 'resume' && !DRY && TOPIC && (await historique(2)).includes('resume')) { console.log('Résumé déjà envoyé.'); return; }
   const res = [];
   for (const s of cfg.secteurs) {
-    const settled = await Promise.allSettled(MODELS.map(m => getModel(m, s)));
+    const settled = await enLot(MODELS.map(m => () => getModel(m, s)), 4);
+    settled.forEach((x, i) => { if (x.status !== 'fulfilled') console.log('modèle échoué :', MODELS[i][1], x.reason && x.reason.message); });
     const data = settled.filter(x => x.status === 'fulfilled' && x.value.time.length).map(x => x.value);
     const off = data.length ? data[0].off : -5 * 3600;
     const ex = [() => getMet(s, off, UA), () => getEC(s, off), ...ENS.map(e => () => getEns(e, s))];

@@ -34,7 +34,8 @@ jobs:
         run: node alerte/alerte.mjs "${MODE_MANUEL:-auto}"
       - name: Garder l'historique (prévisions, bilans, poids)
         run: |
-          git add data
+          mkdir -p data
+          git add -A data
           if ! git diff --cached --quiet; then
             git -c user.name="meteo-neige" -c user.email="actions@users.noreply.github.com" commit -m "Historique météo [skip ci]"
             git pull --rebase -q && git push -q
